@@ -8,6 +8,8 @@ section of this file.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-21
+
 ### Changed
 
 - The CLI is ready for January 19, 2027, when a sandbox key starts reading its project's
@@ -83,7 +85,8 @@ First stable release, after the `0.1.0-alpha` container previews.
 - Malformed webhook signatures are rejected without throwing.
 - The tour demo receiver stays up on malformed signatures and non-JSON bodies.
 
-[Unreleased]: https://github.com/tyxter/tyxter-cli/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/tyxter/tyxter-cli/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/tyxter/tyxter-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/tyxter/tyxter-cli/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/tyxter/tyxter-cli/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/tyxter/tyxter-cli/compare/v0.1.1...v0.1.2
