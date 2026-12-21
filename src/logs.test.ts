@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FetchLike } from './http.js';
-import { readWebhookEventsPage, tailWebhookLogs } from './logs.js';
+import {
+  readWebhookEventsPage,
+  TAIL_ENVIRONMENT_CHANGED_MESSAGE,
+  tailWebhookLogs,
+} from './logs.js';
 import type { WebhookEventLog } from './schemas.js';
 
 describe('webhook logs tail', () => {
@@ -220,43 +224,40 @@ describe('webhook logs tail', () => {
     expect(emitted).toEqual(['failed_after_retries']);
   });
 
-  it.each([
-    ['without a status filter', undefined, 1],
-    ['with a status filter', 'delivered', 3],
-  ] as const)('shows only new events when the key starts to read production, %s', async (_name, status, pages) => {
+  it.each([undefined, 'failed'] as const)(
+    'stops without printing history when the key starts to read production, status %s',
+    async (status) => {
+      const controller = new AbortController();
+      const emitted: string[] = [];
+      let polls = 0;
+      const tail = tailWebhookLogs({
+        apiUrl: 'http://api.test', apiKey: 'tx_sandbox_test', status, last: 1, pollIntervalMs: 1,
+        signal: controller.signal,
+        fetchFn: async () => Response.json(listResponse(polls === 0
+          ? [eventIn('sandbox', 'sandbox_1')]
+          : [eventIn('production', 'history_2'), eventIn('production', 'history_1')])),
+        sleep: async () => { if (++polls === 3) controller.abort(); },
+        onEvent: (entry) => { emitted.push(entry.id); },
+      });
+      await expect(tail).rejects.toThrow(TAIL_ENVIRONMENT_CHANGED_MESSAGE);
+      expect(emitted).toEqual(['sandbox_1']);
+    },
+  );
+
+  it('shows the first match of a key that already read production, however old', async () => {
     const controller = new AbortController();
-    const switchedAt = Date.parse('2027-01-19T12:00:00.000Z');
-    const production = (id: string, ageMs: number): WebhookEventLog => ({
-      ...event(id),
-      payload: { id: `evt_${id}`, environment: 'production' },
-      created_at: new Date(switchedAt - ageMs).toISOString(),
-    });
-    const history = [1, 2, 3].map((page) => ({
-      ...listResponse([
-        ...(page === 1 ? [production('new_1', 1_000)] : []),
-        production(`history_${page}`, page * 86_400_000),
-      ]),
-      has_more: page < 3,
-      next_cursor: page < 3 ? String(page + 1) : null,
-    }));
-    const order: string[] = [];
+    const emitted: string[] = [];
     let polls = 0;
-    let productionRequests = 0;
     await tailWebhookLogs({
-      apiUrl: 'http://api.test', apiKey: 'tx_sandbox_test', status, last: 0,
-      pollIntervalMs: 1_000, signal: controller.signal, now: () => switchedAt,
-      fetchFn: async (input) => {
-        if (polls === 0) return Response.json(listResponse([event('sandbox_1')]));
-        if (polls === 1) productionRequests += 1;
-        const page = Number(new URL(String(input)).searchParams.get('starting_after') ?? 1);
-        return Response.json(history[page - 1]);
-      },
-      sleep: async () => { if (++polls === 3) controller.abort(); },
-      onProductionEvents: () => { order.push('notice'); },
-      onEvent: (entry) => { order.push(entry.id); },
+      apiUrl: 'http://api.test', apiKey: 'tx_sandbox_test', status: 'failed', last: 0,
+      pollIntervalMs: 1, signal: controller.signal,
+      fetchFn: async () => Response.json(listResponse(polls === 0
+        ? []
+        : [eventIn('production', 'failed_after_retries')])),
+      sleep: async () => { if (++polls === 2) controller.abort(); },
+      onEvent: (entry) => { emitted.push(entry.id); },
     });
-    expect(order).toEqual(['notice', 'new_1']);
-    expect(productionRequests).toBe(pages);
+    expect(emitted).toEqual(['failed_after_retries']);
   });
 
   it('does not replay history older than a small --last on the first poll', async () => {
@@ -334,4 +335,8 @@ function event(id: string): WebhookEventLog {
     created_at: `2026-05-09T12:00:0${id === 'older' ? 1 : 2}.000Z`,
     attempts: [],
   };
+}
+
+function eventIn(environment: 'sandbox' | 'production', id: string): WebhookEventLog {
+  return { ...event(id), payload: { id: `evt_${id}`, environment } };
 }

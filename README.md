@@ -68,8 +68,8 @@ project's production environment, and what it writes is only checked. See
 `listen` then forwards real events, customer messages included. It says so on stderr before
 the first one; with `--json` that is a `tyxter_cli_listen_production_events` line. A `listen` or
 `logs tail` that is already running switches too: before the change, stop any whose app or
-output must not receive customer data. A running `logs tail` says so on stderr
-(`tyxter_cli_logs_production_events` with `--json`) and shows new events only.
+output must not receive customer data. A `logs tail` that has read sandbox events stops with exit
+code 1 when the key changes; run it again to follow production events.
 
 ### Test With A Real Message
 

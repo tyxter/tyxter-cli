@@ -2,15 +2,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { endpointUrl, HttpStatusError, type FetchLike, readFailure, withRequestTimeout } from './http.js';
 import {
-  isProductionEvent,
+  eventEnvironment,
   ListWebhookEventsResponseSchema,
   type ListWebhookEventsResponse,
   type WebhookEventLog,
 } from './schemas.js';
 
 const PAGE_LIMIT = 100;
-/** Covers clock differences and events saved just after the previous poll read the list. */
-const RECENT_EVENT_MS = 60_000;
+
+export const TAIL_ENVIRONMENT_CHANGED_MESSAGE =
+  'This sandbox key now reads your production environment, so this tail stopped. Run tyxter logs tail again to follow production events.';
 
 export interface WebhookEventListOptions {
   readonly apiUrl: string;
@@ -30,9 +31,6 @@ export interface TailWebhookLogsOptions extends WebhookEventListOptions {
   readonly pollIntervalMs: number;
   readonly signal?: AbortSignal;
   readonly onEvent?: (event: WebhookEventLog) => void | Promise<void>;
-  /** Called once, when a running tail with a sandbox key starts to read production. */
-  readonly onProductionEvents?: () => void | Promise<void>;
-  readonly now?: () => number;
   readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
 }
 
@@ -71,9 +69,7 @@ export async function tailWebhookLogs(
 ): Promise<TailWebhookLogsResult> {
   let seen = new Set<string>();
   let emitted = 0;
-  const now = options.now ?? Date.now;
-  let polledAt = now();
-  let production = !options.apiKey.startsWith('tx_sandbox_');
+  let sandbox = false;
 
   // Status membership can change anywhere in creation-ordered history. Seed and
   // rescan that whole snapshot; an overlap boundary is only safe without status.
@@ -83,11 +79,6 @@ export async function tailWebhookLogs(
     const cursors = new Set<string>();
     let startingAfter = options.startingAfter;
     let firstPage = true;
-    // A sandbox key can switch to production between two polls. No id in the
-    // production list was seen then, so only its recent events are new.
-    let switched = false;
-    const recent = polledAt - RECENT_EVENT_MS;
-    polledAt = now();
     while (!options.signal?.aborted) {
       let page: ListWebhookEventsResponse;
       try {
@@ -97,21 +88,23 @@ export async function tailWebhookLogs(
         await sleepWithOptions(options, error.retryAfterMs ?? options.pollIntervalMs);
         continue;
       }
-      if (!production && page.data.some(isProductionEvent)) {
-        production = true;
-        switched = !initial;
-        if (switched) await options.onProductionEvents?.();
+      // A list holds one environment. Production after sandbox means the key
+      // switched, and its whole production history would look new.
+      const environments = page.data.map(eventEnvironment);
+      sandbox ||= environments.includes('sandbox');
+      if (sandbox && environments.includes('production')) {
+        throw new Error(TAIL_ENVIRONMENT_CHANGED_MESSAGE);
       }
       for (const event of page.data) {
         if (initial) {
           if (firstPage && events.length < options.last) events.push(event);
         } else if (!seen.has(event.id) && !ids.has(event.id)) {
-          if (!switched || Date.parse(event.created_at) >= recent) events.push(event);
+          events.push(event);
         }
         if (options.status || firstPage) ids.add(event.id);
       }
       if (!page.has_more) break;
-      if (!options.status && (initial || switched || page.data.some((event) => seen.has(event.id)))) break;
+      if (!options.status && (initial || page.data.some((event) => seen.has(event.id)))) break;
       if (!page.next_cursor || page.next_cursor === startingAfter || cursors.has(page.next_cursor)) {
         throw new Error('Webhook events list pagination did not advance.');
       }
