@@ -47,4 +47,23 @@ describe('sandbox simulator', () => {
       text: { body: 'hello' },
     });
   });
+
+  it('names the real-message test when the key no longer simulates', async () => {
+    const simulate = (code: string) => simulateInboundMessage({
+      apiUrl: 'http://api.test',
+      apiKey: 'tx_sandbox_test',
+      from: '+15551230000',
+      to: '+15557650000',
+      body: 'hello',
+      fetchFn: async () => Response.json({ error: { code, trace_id: 'trc_123' } }, { status: 400 }),
+    });
+
+    await expect(simulate('dry_run_unsupported')).rejects.toMatchObject({
+      message: expect.stringContaining('send a WhatsApp message from your phone'),
+      body: expect.stringContaining('trc_123'),
+    });
+    await expect(simulate('invalid_inbound_message')).rejects.toThrow(
+      'sandbox inbound simulation failed with HTTP 400',
+    );
+  });
 });

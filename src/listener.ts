@@ -9,7 +9,11 @@ import {
   readFailure,
   requestErrorCode,
 } from './http.js';
-import { ListenWebhookEventsResponseSchema, type ListenWebhookEventsResponse } from './schemas.js';
+import {
+  EventEnvironmentSchema,
+  ListenWebhookEventsResponseSchema,
+  type ListenWebhookEventsResponse,
+} from './schemas.js';
 import { signWebhook } from './signature.js';
 
 export const FORWARDED_WEBHOOK_HEADERS = {
@@ -60,6 +64,11 @@ export interface ForwardingListenerOptions extends ListenerOptions {
    * Without it, the first failed forward is thrown.
    */
   readonly onForwardFailure?: (failure: ForwardFailure) => void | Promise<void>;
+  /**
+   * Called before a page that holds production events is forwarded. `runListener` calls it
+   * once per run: a sandbox key can start reading production while a listener is running.
+   */
+  readonly onProductionEvents?: () => void | Promise<void>;
 }
 
 export interface RunListenerOptions extends ForwardingListenerOptions {
@@ -143,6 +152,7 @@ export async function pollOnce(options: ForwardingListenerOptions): Promise<Poll
   const page = await readListenPage(options);
   const fetchFn = options.fetchFn ?? fetch;
   const eventIds: string[] = [];
+  if (page.data.some(isProductionEvent)) await options.onProductionEvents?.();
   for (const event of page.data) {
     if (options.shouldForward && !options.shouldForward(event)) continue;
     try {
@@ -181,6 +191,7 @@ export async function runListener(options: RunListenerOptions): Promise<Listener
   let hasMore = false;
   let nextPollAfterMs: number | undefined;
   let idleDelayMs = options.pollIntervalMs;
+  let productionReported = false;
   await options.onStart?.({ signingSecret: options.signingSecret, cursor });
 
   do {
@@ -196,6 +207,11 @@ export async function runListener(options: RunListenerOptions): Promise<Listener
         onForwardFailure: async (failure) => {
           pageFailed += 1;
           await options.onForwardFailure?.(failure);
+        },
+        onProductionEvents: async () => {
+          if (productionReported) return;
+          productionReported = true;
+          await options.onProductionEvents?.();
         },
       });
     } catch (error) {
@@ -293,6 +309,11 @@ export async function forwardEvent(input: {
     clearTimeout(timeout);
     input.signal?.removeEventListener('abort', abortForward);
   }
+}
+
+function isProductionEvent(event: ListenEvent): boolean {
+  const envelope = EventEnvironmentSchema.safeParse(event.payload);
+  return envelope.success && envelope.data.environment === 'production';
 }
 
 function describeForwardFailure(event: ListenEvent, error: unknown): ForwardFailure {

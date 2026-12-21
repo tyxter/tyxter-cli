@@ -8,6 +8,18 @@ section of this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The CLI is ready for January 19, 2027, when a sandbox key starts reading its project's
+  production environment and `simulate inbound` and `tour` stop working (the README section
+  "Sandbox Keys From January 19, 2027" has the details). Until then every command works as before.
+  - `tyxter listen` says on stderr that it forwards real events, before the first production
+    event. With `--json` that is a `tyxter_cli_listen_production_events` line on stderr.
+  - `tyxter simulate inbound` and `tyxter tour` explain how to test with a real message when
+    the API refuses to simulate one. They still exit 1.
+- `listen` and `tour` print `Forwarding webhooks to <url>` instead of `Forwarding sandbox
+  webhooks to <url>`, and `doctor` says the API accepted "the API key".
+
 ## [0.1.4] - 2026-11-17
 
 ### Fixed

@@ -17,5 +17,9 @@ listener with either package:
 npx tyxter-cli listen --from-now --forward-to http://localhost:3000/webhooks/tyxter
 ```
 
+From January 19, 2027, a sandbox key reads production events and `simulate inbound` and
+`tour` stop working:
+[what changes](https://github.com/tyxter/tyxter-cli#sandbox-keys-from-january-19-2027).
+
 See the [CLI documentation](https://github.com/tyxter/tyxter-cli#readme) for
 webhook verification, state persistence, diagnostics, and commands.

@@ -51,6 +51,41 @@ It runs the exact matching version of `@tyxter/cli`.
 `--from-now` checkpoints existing sandbox events before listening. Omit it when
 you want to replay pending events.
 
+## Sandbox Keys From January 19, 2027
+
+On January 19, 2027, 9:00 in São Paulo (12:00 UTC), a `tx_sandbox_` key starts reading its
+project's production environment, and what it writes is only checked. See
+[Sandbox](https://tyxter.com/docs/sandbox) for the API side of the change.
+
+| Command | With a sandbox key after the change |
+| --- | --- |
+| `listen`, `checkpoint` | Read production events. A cursor saved before the change starts again at the end of the production stream. |
+| `events resend`, `logs tail` | Read production events and deliveries. Earlier sandbox event ids are not found. |
+| `simulate inbound`, `tour`, `pnpm tour:demo` | Refused with `dry_run_unsupported`. [Test with a real message](#test-with-a-real-message) instead. |
+| `doctor`, `status` | Unchanged. |
+
+`listen` then forwards real events, customer messages included. It says so on stderr before
+the first one; with `--json` that is a `tyxter_cli_listen_production_events` line. A listener
+that is already running switches too: before the change, stop any listener whose app must not
+receive customer data.
+
+### Test With A Real Message
+
+1. [Connect a WhatsApp number](https://tyxter.com/connect-whatsapp) to the project.
+2. Start the listener with the sandbox key:
+
+   ```bash
+   npx @tyxter/cli listen --from-now --events message.received \
+     --forward-to http://localhost:3000/webhooks/tyxter
+   ```
+
+3. From your own phone, send a WhatsApp message to the connected number. The listener forwards
+   it with the usual signature headers.
+
+A reply your app sends with the sandbox key is only checked. With a production key it is
+really sent. Before the change, a sandbox key reads simulated events only: in step 2, run
+`listen prod` with a production key and leave out `--from-now`.
+
 ## Use Docker
 
 Build from the cloned repo:
@@ -215,7 +250,7 @@ streaming consumers. With `listen --from-now --json`, the checkpoint is emitted
 as a `tyxter_cli_listen_checkpoint` line before the listener starts. Finite
 commands use compact JSON when `--json` is set.
 
-`events resend` replays one sandbox listen event to a local `--forward-to`
+`events resend` replays one listen event to a local `--forward-to`
 target using the CLI signing secret. It accepts either the raw listen event id
 or the payload id with the `evt_` prefix. This is local replay, not server-side
 delivery to registered webhook endpoints.
@@ -265,6 +300,10 @@ real delivery path. To see real deliveries (signed with the endpoint's own
 secret, retried on failure, recorded as delivery attempts), put your local app
 behind a Cloudflare Quick Tunnel and register a temporary sandbox webhook
 endpoint for it. Quick Tunnels need no Cloudflare account.
+
+This works while your sandbox key simulates messages, until
+[January 19, 2027](#sandbox-keys-from-january-19-2027). After that, creating an endpoint with
+a sandbox key is only checked: the answer is a `dry_run` object with no `signing_secret`.
 
 1. Start your app, then the tunnel:
 
@@ -395,6 +434,8 @@ Optional environment variables: `TYXTER_API_URL`, `TYXTER_TOUR_PORT`,
   and local resend commands.
 - Use live keys only with `listen prod`, which opens a short-lived session and
   disables it on exit.
+- From January 19, 2027, sandbox keys read production too. Treat forwarded payloads as
+  customer data.
 - The Tyxter API rate-limits listen calls and returns `Retry-After` when
   clients exceed the server-side budget.
 - Do not paste `status` output into public issues; it includes the local signing secret.
