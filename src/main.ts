@@ -405,6 +405,13 @@ async function main(): Promise<void> {
       await tailWebhookLogs({
         ...tailOptions,
         signal: controller.signal,
+        onProductionEvents: () => {
+          console.error(
+            json
+              ? compactJson({ object: 'tyxter_cli_logs_production_events' })
+              : 'This sandbox key now reads your production environment: only new events are shown from here.',
+          );
+        },
         onEvent: (event) => {
           console.log(json ? compactJson(event) : formatWebhookEvent(event));
         },

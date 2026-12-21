@@ -10,7 +10,7 @@ import {
   requestErrorCode,
 } from './http.js';
 import {
-  EventEnvironmentSchema,
+  isProductionEvent,
   ListenWebhookEventsResponseSchema,
   type ListenWebhookEventsResponse,
 } from './schemas.js';
@@ -309,11 +309,6 @@ export async function forwardEvent(input: {
     clearTimeout(timeout);
     input.signal?.removeEventListener('abort', abortForward);
   }
-}
-
-function isProductionEvent(event: ListenEvent): boolean {
-  const envelope = EventEnvironmentSchema.safeParse(event.payload);
-  return envelope.success && envelope.data.environment === 'production';
 }
 
 function describeForwardFailure(event: ListenEvent, error: unknown): ForwardFailure {

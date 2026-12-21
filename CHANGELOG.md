@@ -17,6 +17,9 @@ section of this file.
   "Sandbox Keys From January 19, 2027" has the details). Until then every command works as before.
   - `tyxter listen` says on stderr that it forwards real events, before the first production
     event. With `--json` that is a `tyxter_cli_listen_production_events` line on stderr.
+  - A `tyxter logs tail` that is running when the key changes says so on stderr and shows new
+    events only. It used to print the whole production history. With `--json` the notice is a
+    `tyxter_cli_logs_production_events` line on stderr.
   - `tyxter simulate inbound` and `tyxter tour` explain how to test with a real message when
     the API refuses to simulate one. They still exit 1.
 - `listen` and `tour` print `Forwarding webhooks to <url>` instead of `Forwarding sandbox
