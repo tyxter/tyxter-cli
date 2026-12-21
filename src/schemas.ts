@@ -12,7 +12,12 @@ export const ListenWebhookEventSchema = z
   .passthrough();
 
 /** The environment an event payload names, which is the environment it came from. */
-export const EventEnvironmentSchema = z.object({ environment: z.string() });
+const EventEnvironmentSchema = z.object({ environment: z.string() });
+
+export function eventEnvironment(event: { readonly payload?: unknown }): string | null {
+  const envelope = EventEnvironmentSchema.safeParse(event.payload);
+  return envelope.success ? envelope.data.environment : null;
+}
 
 export const ApiErrorBodySchema = z.object({ error: z.object({ code: z.string() }) });
 

@@ -49,7 +49,8 @@ The official compatibility package `tyxter-cli` also works:
 It runs the exact matching version of `@tyxter/cli`.
 
 `--from-now` checkpoints existing sandbox events before listening. Omit it when
-you want to replay pending events.
+you want to replay pending events. With no saved cursor, a key that reads production
+starts at the end of the stream and replays nothing.
 
 ## Sandbox Keys From January 19, 2027
 
@@ -65,9 +66,10 @@ project's production environment, and what it writes is only checked. See
 | `doctor`, `status` | Unchanged. |
 
 `listen` then forwards real events, customer messages included. It says so on stderr before
-the first one; with `--json` that is a `tyxter_cli_listen_production_events` line. A listener
-that is already running switches too: before the change, stop any listener whose app must not
-receive customer data.
+the first one; with `--json` that is a `tyxter_cli_listen_production_events` line. A `listen` or
+`logs tail` that is already running switches too: before the change, stop any whose app or
+output must not receive customer data. A `logs tail` that has read sandbox events stops with exit
+code 1 when the key changes; run it again to follow production events.
 
 ### Test With A Real Message
 

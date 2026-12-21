@@ -2,12 +2,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { endpointUrl, HttpStatusError, type FetchLike, readFailure, withRequestTimeout } from './http.js';
 import {
+  eventEnvironment,
   ListWebhookEventsResponseSchema,
   type ListWebhookEventsResponse,
   type WebhookEventLog,
 } from './schemas.js';
 
 const PAGE_LIMIT = 100;
+
+export const TAIL_ENVIRONMENT_CHANGED_MESSAGE =
+  'This sandbox key now reads your production environment, so this tail stopped. Run tyxter logs tail again to follow production events.';
 
 export interface WebhookEventListOptions {
   readonly apiUrl: string;
@@ -65,6 +69,7 @@ export async function tailWebhookLogs(
 ): Promise<TailWebhookLogsResult> {
   let seen = new Set<string>();
   let emitted = 0;
+  let sandbox = false;
 
   // Status membership can change anywhere in creation-ordered history. Seed and
   // rescan that whole snapshot; an overlap boundary is only safe without status.
@@ -82,6 +87,13 @@ export async function tailWebhookLogs(
         if (!(error instanceof HttpStatusError) || error.status !== 429) throw error;
         await sleepWithOptions(options, error.retryAfterMs ?? options.pollIntervalMs);
         continue;
+      }
+      // A list holds one environment. Production after sandbox means the key
+      // switched, and its whole production history would look new.
+      const environments = page.data.map(eventEnvironment);
+      sandbox ||= environments.includes('sandbox');
+      if (sandbox && environments.includes('production')) {
+        throw new Error(TAIL_ENVIRONMENT_CHANGED_MESSAGE);
       }
       for (const event of page.data) {
         if (initial) {

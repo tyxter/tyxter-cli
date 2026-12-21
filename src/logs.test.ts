@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FetchLike } from './http.js';
-import { readWebhookEventsPage, tailWebhookLogs } from './logs.js';
+import {
+  readWebhookEventsPage,
+  TAIL_ENVIRONMENT_CHANGED_MESSAGE,
+  tailWebhookLogs,
+} from './logs.js';
 import type { WebhookEventLog } from './schemas.js';
 
 describe('webhook logs tail', () => {
@@ -220,6 +224,42 @@ describe('webhook logs tail', () => {
     expect(emitted).toEqual(['failed_after_retries']);
   });
 
+  it.each([undefined, 'failed'] as const)(
+    'stops without printing history when the key starts to read production, status %s',
+    async (status) => {
+      const controller = new AbortController();
+      const emitted: string[] = [];
+      let polls = 0;
+      const tail = tailWebhookLogs({
+        apiUrl: 'http://api.test', apiKey: 'tx_sandbox_test', status, last: 1, pollIntervalMs: 1,
+        signal: controller.signal,
+        fetchFn: async () => Response.json(listResponse(polls === 0
+          ? [eventIn('sandbox', 'sandbox_1')]
+          : [eventIn('production', 'history_2'), eventIn('production', 'history_1')])),
+        sleep: async () => { if (++polls === 3) controller.abort(); },
+        onEvent: (entry) => { emitted.push(entry.id); },
+      });
+      await expect(tail).rejects.toThrow(TAIL_ENVIRONMENT_CHANGED_MESSAGE);
+      expect(emitted).toEqual(['sandbox_1']);
+    },
+  );
+
+  it('shows the first match of a key that already read production, however old', async () => {
+    const controller = new AbortController();
+    const emitted: string[] = [];
+    let polls = 0;
+    await tailWebhookLogs({
+      apiUrl: 'http://api.test', apiKey: 'tx_sandbox_test', status: 'failed', last: 0,
+      pollIntervalMs: 1, signal: controller.signal,
+      fetchFn: async () => Response.json(listResponse(polls === 0
+        ? []
+        : [eventIn('production', 'failed_after_retries')])),
+      sleep: async () => { if (++polls === 2) controller.abort(); },
+      onEvent: (entry) => { emitted.push(entry.id); },
+    });
+    expect(emitted).toEqual(['failed_after_retries']);
+  });
+
   it('does not replay history older than a small --last on the first poll', async () => {
     const controller = new AbortController();
     const emitted: string[] = [];
@@ -295,4 +335,8 @@ function event(id: string): WebhookEventLog {
     created_at: `2026-05-09T12:00:0${id === 'older' ? 1 : 2}.000Z`,
     attempts: [],
   };
+}
+
+function eventIn(environment: 'sandbox' | 'production', id: string): WebhookEventLog {
+  return { ...event(id), payload: { id: `evt_${id}`, environment } };
 }

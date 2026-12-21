@@ -8,6 +8,8 @@ section of this file.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-21
+
 ### Changed
 
 - The CLI is ready for January 19, 2027, when a sandbox key starts reading its project's
@@ -15,6 +17,8 @@ section of this file.
   "Sandbox Keys From January 19, 2027" has the details). Until then every command works as before.
   - `tyxter listen` says on stderr that it forwards real events, before the first production
     event. With `--json` that is a `tyxter_cli_listen_production_events` line on stderr.
+  - A `tyxter logs tail` that has read sandbox events stops with exit code 1 and a message when
+    the key changes. It used to print the whole production history.
   - `tyxter simulate inbound` and `tyxter tour` explain how to test with a real message when
     the API refuses to simulate one. They still exit 1.
 - `listen` and `tour` print `Forwarding webhooks to <url>` instead of `Forwarding sandbox
@@ -83,7 +87,8 @@ First stable release, after the `0.1.0-alpha` container previews.
 - Malformed webhook signatures are rejected without throwing.
 - The tour demo receiver stays up on malformed signatures and non-JSON bodies.
 
-[Unreleased]: https://github.com/tyxter/tyxter-cli/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/tyxter/tyxter-cli/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/tyxter/tyxter-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/tyxter/tyxter-cli/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/tyxter/tyxter-cli/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/tyxter/tyxter-cli/compare/v0.1.1...v0.1.2

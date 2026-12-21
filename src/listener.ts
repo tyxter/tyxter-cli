@@ -10,7 +10,7 @@ import {
   requestErrorCode,
 } from './http.js';
 import {
-  EventEnvironmentSchema,
+  eventEnvironment,
   ListenWebhookEventsResponseSchema,
   type ListenWebhookEventsResponse,
 } from './schemas.js';
@@ -152,7 +152,9 @@ export async function pollOnce(options: ForwardingListenerOptions): Promise<Poll
   const page = await readListenPage(options);
   const fetchFn = options.fetchFn ?? fetch;
   const eventIds: string[] = [];
-  if (page.data.some(isProductionEvent)) await options.onProductionEvents?.();
+  if (page.data.some((event) => eventEnvironment(event) === 'production')) {
+    await options.onProductionEvents?.();
+  }
   for (const event of page.data) {
     if (options.shouldForward && !options.shouldForward(event)) continue;
     try {
@@ -309,11 +311,6 @@ export async function forwardEvent(input: {
     clearTimeout(timeout);
     input.signal?.removeEventListener('abort', abortForward);
   }
-}
-
-function isProductionEvent(event: ListenEvent): boolean {
-  const envelope = EventEnvironmentSchema.safeParse(event.payload);
-  return envelope.success && envelope.data.environment === 'production';
 }
 
 function describeForwardFailure(event: ListenEvent, error: unknown): ForwardFailure {
