@@ -271,7 +271,7 @@ async function main(): Promise<void> {
             );
             return;
           }
-          console.log(`Forwarding sandbox webhooks to ${listenOptions.forwardTo}`);
+          console.log(`Forwarding webhooks to ${listenOptions.forwardTo}`);
           console.log(`State directory: ${stateDir}`);
           console.log(`Local signing secret: ${signingSecret}`);
           if (cursor) console.log(`Starting after cursor: ${cursor}`);
@@ -288,6 +288,7 @@ async function main(): Promise<void> {
           }
           console.log(`Listen rate limited; retrying after ${retryAfterMs}ms`);
         },
+        onProductionEvents: () => printProductionEvents(listenOptions.forwardTo, json),
         onForwardFailure: (failure) => {
           printForwardFailure(failure, json, resendCommand({
             eventId: failure.eventId,
@@ -419,7 +420,7 @@ async function main(): Promise<void> {
       });
       if (!command.options.json) {
         console.log(`Running tour against ${command.options.apiUrl}`);
-        console.log(`Forwarding sandbox webhooks to ${command.options.forwardTo}`);
+        console.log(`Forwarding webhooks to ${command.options.forwardTo}`);
         console.log(`Local signing secret: ${state.signingSecret}`);
       }
       const result = await runTour({
@@ -502,6 +503,19 @@ function printCleanupWarning(error: unknown, json: boolean, listenSessionId: str
     return;
   }
   console.error(`Could not disable production listen session ${listenSessionId}: ${message}`);
+}
+
+/** Goes to stderr, so stdout keeps only the listener's own lines. */
+function printProductionEvents(forwardTo: string, json: boolean): void {
+  if (json) {
+    console.error(
+      compactJson({ object: 'tyxter_cli_listen_production_events', forward_to: forwardTo }),
+    );
+    return;
+  }
+  console.error(
+    `This sandbox key reads your production environment: real events, customer messages included, are forwarded to ${forwardTo}`,
+  );
 }
 
 function printForwardFailure(

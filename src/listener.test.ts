@@ -44,6 +44,34 @@ describe('webhook listener', () => {
     expect(batches).toHaveLength(4);
     expect(result.eventIds).toEqual(['event_3', 'event_4']);
   });
+
+  it('reports production events once, before the first one is forwarded', async () => {
+    const steps: string[] = [];
+    const controller = new AbortController();
+    const environments = ['sandbox', 'production', 'production'];
+    await runListener({
+      apiUrl: 'http://api.test', apiKey: 'tx_sandbox_test', forwardTo: 'http://local.test',
+      signingSecret: 'whsec_test', pollIntervalMs: 1, maxPollIntervalMs: 1,
+      once: false, signal: controller.signal,
+      fetchFn: async (input) => {
+        if (!String(input).startsWith('http://api.test')) return new Response('ok');
+        const environment = environments.shift();
+        return Response.json(listenResponse(
+          [{ id: `event_${environment}`, payload: { environment } }],
+          { cursor: 'cur_test', hasMore: true },
+        ));
+      },
+      onProductionEvents: () => { steps.push('production reported'); },
+      onBatch: ({ eventIds }) => {
+        steps.push(...eventIds);
+        if (environments.length === 0) controller.abort();
+      },
+    });
+    expect(steps).toEqual([
+      'event_sandbox', 'production reported', 'event_production', 'event_production',
+    ]);
+  });
+
   it('polls the sandbox listen endpoint and forwards the webhook payload with Tyxter signature headers', async () => {
     let listenUrl = '';
     let authorization = '';

@@ -20,6 +20,13 @@ Session creation honors `429 Retry-After` with an interruptible wait reported
 on stderr. Creation retries and polling share the run's finite TTL budget;
 a wait that cannot fit exits with the rate limit and required wait time.
 
+From January 19, 2027 (12:00 UTC) the API lets a sandbox key read its project's production
+environment and only checks its writes. The CLI has no date logic: it reacts to what the API
+answers. `listen` reports the first event whose payload says `environment: production` before
+forwarding it, and `simulate inbound` and `tour` turn the API's `dry_run_unsupported` refusal
+into the real-message test. `GET /v1/account` still calls such a key `sandbox`, so it cannot
+tell them apart.
+
 State (local signing secret + cursor) lives in the `tyxter-cli-data` Docker
 volume, or in `.tyxter-cli/` when running outside Docker.
 
@@ -48,7 +55,7 @@ cursor moves past the page. `listen --once` exits 1 when a forward failed.
 - `src/args.ts` — `parseCli` and help text. Adjust here when adding flags.
 - `src/http.ts` — HTTP failures and bounded request/cancellation helpers.
 - `src/checkpoint.ts` — advances the listen cursor without forwarding events.
-- `src/events.ts` — local replay for one sandbox listen event.
+- `src/events.ts` — local replay for one listen event.
 - `src/listen-session.ts` — create/disable finite production listen sessions.
 - `src/logs.ts` — webhook delivery log tailing via `/v1/webhook-events`.
 - `src/listener.ts` — long-running poll + forward loop.
@@ -108,7 +115,9 @@ this listener replaces.
    docker compose run --rm tyxter-cli doctor
    docker compose run --rm tyxter-cli status
    ```
-5. Fire a real sandbox event when an end-to-end check is needed:
+5. Fire a sandbox event when an end-to-end check is needed. If `simulate inbound` answers
+   `dry_run_unsupported`, the key reads production: follow "Test With A Real Message" in
+   `README.md` instead, and treat what arrives as customer data.
    ```bash
    docker compose run --rm tyxter-cli simulate inbound \
      --from +5511988887777 \

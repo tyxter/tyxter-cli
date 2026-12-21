@@ -70,7 +70,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     checks.push({
       name: 'api',
       ok: true,
-      message: `${endpointUrl(options.apiUrl, '/v1/webhook-events/listen')} accepted the sandbox key.`,
+      message: `${endpointUrl(options.apiUrl, '/v1/webhook-events/listen')} accepted the API key.`,
     });
   } catch (error) {
     checks.push({
