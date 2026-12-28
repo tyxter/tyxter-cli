@@ -49,8 +49,9 @@ describe('sandbox simulator', () => {
   });
 
   it('names the real-message test when the key no longer simulates', async () => {
-    const simulate = (code: string) => simulateInboundMessage({
+    const simulate = (code: string, profile?: string) => simulateInboundMessage({
       apiUrl: 'http://api.test',
+      profile,
       apiKey: 'tx_sandbox_test',
       from: '+15551230000',
       to: '+15557650000',
@@ -62,6 +63,7 @@ describe('sandbox simulator', () => {
       message: expect.stringContaining('send a WhatsApp message from your phone'),
       body: expect.stringContaining('trc_123'),
     });
+    await expect(simulate('dry_run_unsupported', 'sandbox')).rejects.toThrow('This sandbox sign-in');
     await expect(simulate('invalid_inbound_message')).rejects.toThrow(
       'sandbox inbound simulation failed with HTTP 400',
     );

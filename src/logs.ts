@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { credentialName } from './credentials.js';
 import { endpointUrl, HttpStatusError, type FetchLike, readFailure, withRequestTimeout } from './http.js';
 import {
   eventEnvironment,
@@ -30,6 +31,8 @@ export interface TailWebhookLogsOptions extends WebhookEventListOptions {
   readonly last: number;
   readonly pollIntervalMs: number;
   readonly signal?: AbortSignal;
+  /** The stored sign-in in use; absent with a key. */
+  readonly profile?: string;
   readonly onEvent?: (event: WebhookEventLog) => void | Promise<void>;
   readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
 }
@@ -93,7 +96,9 @@ export async function tailWebhookLogs(
       const environments = page.data.map(eventEnvironment);
       sandbox ||= environments.includes('sandbox');
       if (sandbox && environments.includes('production')) {
-        throw new Error(TAIL_ENVIRONMENT_CHANGED_MESSAGE);
+        throw new Error(
+          TAIL_ENVIRONMENT_CHANGED_MESSAGE.replace('sandbox key', `sandbox ${credentialName(options)}`),
+        );
       }
       for (const event of page.data) {
         if (initial) {

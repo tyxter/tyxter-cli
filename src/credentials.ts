@@ -53,6 +53,11 @@ export class SignInEndedError extends Error {
   }
 }
 
+/** What a message calls the credential in use. */
+export function credentialName(access: { readonly profile?: string }): 'key' | 'sign-in' {
+  return access.profile === undefined ? 'key' : 'sign-in';
+}
+
 export function profileFor(environment: EnvironmentKind): string {
   return process.env.TYXTER_PROFILE || (environment === 'sandbox' ? 'sandbox' : 'default');
 }
@@ -61,7 +66,10 @@ export function loginCommand(environment: EnvironmentKind): string {
   return cliCommand(['login', ...(environment === 'sandbox' ? ['--sandbox'] : [])]);
 }
 
+/** Of a key, or of an access token that `auth token` printed and was passed as one. */
 export function keyEnvironment(apiKey: string): EnvironmentKind {
+  const signedIn = tokenEnvironment(apiKey);
+  if (signedIn) return signedIn;
   return apiKey.startsWith('tx_live_') ? 'production' : 'sandbox';
 }
 
@@ -76,12 +84,26 @@ export async function readProfile(profile: string): Promise<TyxterSignIn | null>
   try {
     return await readSignIn(profile);
   } catch (error) {
-    if (!(error instanceof TyxterSignInError)) throw error;
-    // The SDK advises a new login, which reads this same file first.
+    if (!isDamaged(error)) throw error;
     throw new Error(
-      `Cannot read the sign-ins stored in ${signInFilePath()}. Update Tyxter, or delete that file and log in again.`,
+      `The sign-ins stored in ${signInFilePath()} are damaged. Log in again with \`${loginCommand('production')}\`, or with --sandbox for sandbox.`,
     );
   }
+}
+
+/** The sign-in that a login replaces. A damaged file holds none, and the SDK writes it anew. */
+export async function readReplaced(profile: string): Promise<TyxterSignIn | null> {
+  try {
+    return await readSignIn(profile);
+  } catch (error) {
+    if (!isDamaged(error)) throw error;
+    return null;
+  }
+}
+
+/** Not a file that a newer version wrote: its sign-ins still work there, so nothing replaces it. */
+function isDamaged(error: unknown): boolean {
+  return error instanceof TyxterSignInError && error.code !== 'credentials_from_newer_version';
 }
 
 export async function readStoredSignIn(profile: string): Promise<StoredSignIn | null> {
@@ -168,7 +190,8 @@ function createTokenSource(stored: StoredSignIn): (refused?: string) => Promise<
     try {
       token = (await session.credential(refused)).accessToken;
     } catch (error) {
-      if (!(error instanceof TyxterSignInError) || error.code === 'sign_in_not_saved') throw error;
+      if (!(error instanceof TyxterSignInError)) throw error;
+      if (error.code !== 'sign_in_ended' && error.code !== 'credentials_missing') throw error;
       throw new SignInEndedError(environment);
     }
     // Another login can replace the sign-in while a command runs. Going on

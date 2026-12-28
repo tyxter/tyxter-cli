@@ -2,29 +2,31 @@ import { describe, expect, it } from 'vitest';
 
 import { cliCommand } from './command.js';
 
-const started = (script: string, platform: NodeJS.Platform = 'linux', execArgv: string[] = []) => ({
-  argv: ['node', script], execArgv, execPath: '/opt/node 24/bin/node', platform,
+const started = (
+  module: string,
+  { platform = 'linux' as NodeJS.Platform, execArgv = [] as string[] } = {},
+) => ({
+  argv: ['node', module.replace('command', 'main')], execArgv,
+  execPath: '/opt/node 24/bin/node', platform, module,
 });
 
 describe('the command that starts this CLI again', () => {
-  it('is the one the reader has', () => {
-    const args = ['login', '--complete', '0123456789abcdef'];
-    for (const [script, command] of [
-      ['/home/a/.npm/_npx/1f/node_modules/.bin/tyxter', 'npx @tyxter/cli'],
-      ['/home/a/app/node_modules/.bin/tyxter-cli', 'npx @tyxter/cli'],
-      ['/usr/local/bin/tyxter', 'tyxter'],
-      ['/repo/dist/main.js', "'/opt/node 24/bin/node' /repo/dist/main.js"],
-    ] as const) {
-      expect(cliCommand(args, started(script))).toBe(`${command} login --complete 0123456789abcdef`);
+  it('is short for every install, whatever started it', () => {
+    for (const module of [
+      '/home/a/.npm/_npx/1f/node_modules/@tyxter/cli/dist/command.js',
+      '/usr/local/lib/node_modules/@tyxter/cli/dist/command.js',
+      '/home/a/.local/share/pnpm/global/5/.pnpm/@tyxter+cli@1/node_modules/@tyxter/cli/dist/command.js',
+      'C:\\Users\\a b\\npm\\node_modules\\@tyxter\\cli\\dist\\command.js',
+    ]) {
+      expect(cliCommand(['login', '--complete', '0123456789abcdef'], started(module)))
+        .toBe('npx @tyxter/cli login --complete 0123456789abcdef');
     }
-    expect(cliCommand(['login'], started('/repo/src/main.ts', 'linux', ['--import', 'tsx'])))
-      .toBe("'/opt/node 24/bin/node' --import tsx /repo/src/main.ts login");
   });
 
-  it('runs in every Windows shell', () => {
-    expect(cliCommand(['login'], started('C:\\npm-cache\\_npx\\1f\\node_modules\\@tyxter\\cli\\dist\\main.js', 'win32')))
-      .toBe('npx @tyxter/cli login');
-    expect(cliCommand(['login'], started('C:\\Users\\a b\\npm\\node_modules\\@tyxter\\cli\\dist\\main.js', 'win32')))
-      .toBe('node "C:\\Users\\a b\\npm\\node_modules\\@tyxter\\cli\\dist\\main.js" login');
+  it('is the path of a source checkout, for any shell of its system', () => {
+    expect(cliCommand(['login'], started('/a b/tyxter-cli/src/command.ts', { execArgv: ['--import', 'tsx'] })))
+      .toBe("'/opt/node 24/bin/node' --import tsx '/a b/tyxter-cli/src/main.ts' login");
+    expect(cliCommand(['login'], started('C:\\a b\\tyxter-cli\\dist\\command.js', { platform: 'win32' })))
+      .toBe('node "C:\\a b\\tyxter-cli\\dist\\main.js" login');
   });
 });

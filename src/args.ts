@@ -5,7 +5,7 @@ import type { ResendListenEventOptions } from './events.js';
 import type { RunListenerOptions } from './listener.js';
 import type { TailWebhookLogsOptions } from './logs.js';
 import type { CheckpointOptions } from './checkpoint.js';
-import type { LoginOptions } from './login.js';
+import type { CompleteLoginOptions, LoginOptions } from './login.js';
 import { isLoginId } from './login-file.js';
 import type { EnvironmentKind } from './schemas.js';
 import type { SimulateInboundOptions } from './simulate.js';
@@ -31,7 +31,7 @@ export type CliCommand =
   | { kind: 'status'; options: CliStatusOptions }
   | { kind: 'login'; options: LoginOptions }
   | { kind: 'login-background'; options: LoginOptions; id: string }
-  | { kind: 'login-complete'; options: { id: string; code?: string; json: boolean } }
+  | { kind: 'login-complete'; options: CompleteLoginOptions }
   | { kind: 'logout'; environment: EnvironmentKind }
   | { kind: 'auth-status'; options: AuthStatusOptions & { json: boolean } }
   | { kind: 'auth-token'; environment: EnvironmentKind };
@@ -369,14 +369,16 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
 
 function loginOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CliCommand {
   const json = booleanOption(parsed, 'json');
-  const { complete, code, background } = parsed.options;
+  const { complete, code, background, 'config-dir': configDir } = parsed.options;
   for (const [flag, id] of Object.entries({ complete, background })) {
     if (id !== undefined && !isLoginId(String(id))) {
       throw new Error(`--${flag} must be the id that tyxter login --json printed.`);
     }
   }
   if (complete === undefined) {
-    if (code !== undefined) throw new Error('--code needs --complete <id>.');
+    for (const flag of ['code', 'config-dir']) {
+      if (parsed.options[flag] !== undefined) throw new Error(`--${flag} needs --complete <id>.`);
+    }
     const options: LoginOptions = {
       environment: environmentOption(parsed),
       apiUrl: originOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
@@ -396,7 +398,12 @@ function loginOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CliCommand {
   }
   return {
     kind: 'login-complete',
-    options: { id: String(complete), code: code === undefined ? undefined : String(code), json },
+    options: {
+      id: String(complete),
+      code: code === undefined ? undefined : String(code),
+      configDir: configDir === undefined ? undefined : String(configDir),
+      json,
+    },
   };
 }
 
@@ -486,9 +493,10 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ],
   doctor: [...COMMON_FLAGS, ...STATE_FLAGS, 'forward-to'],
   status: [...STATE_FLAGS, 'json', 'print-secret'],
-  // `background` is what login passes to the process it leaves behind.
+  // `background` is for the process login leaves behind, `config-dir` for its complete_command.
   login: [
     'sandbox', 'no-browser', 'json', 'api-url', 'app-url', 'complete', 'code', 'background',
+    'config-dir',
   ],
   logout: ['sandbox'],
   'auth status': COMMON_FLAGS,

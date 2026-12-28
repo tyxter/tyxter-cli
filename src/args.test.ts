@@ -28,7 +28,7 @@ describe('CLI argument parsing', () => {
     })).toMatchObject({ kind: 'tour', options: { stateDir: '/data', signingSecret: undefined } });
   });
   it('leaves the credential open when no key is given', () => {
-    const { options } = parseCli(['checkpoint'], {}) as { options: Record<string, unknown> };
+    const { options } = parseCli(['checkpoint'], {}) as unknown as { options: Record<string, unknown> };
     expect([options.apiKey, options.apiUrl]).toEqual([undefined, undefined]);
     expect(parseCli(['checkpoint', '--api-url', 'http://127.0.0.1:4000'], {})).toMatchObject({
       options: { apiUrl: 'http://127.0.0.1:4000' },
@@ -53,11 +53,12 @@ describe('CLI argument parsing', () => {
       noBrowser: true,
     } });
     const id = '0123456789abcdef';
-    expect(parseCli(['login', '--complete', id, '--code', 'cli_code_1'], {})).toEqual({
-      kind: 'login-complete', options: { id, code: 'cli_code_1', json: false },
+    expect(parseCli(['login', '--complete', id, '--config-dir', '/x', '--code', 'cli_code_1'], {})).toEqual({
+      kind: 'login-complete', options: { id, code: 'cli_code_1', configDir: '/x', json: false },
     });
     expect(() => parseCli(['login', '--complete', '../../x'], {})).toThrow('must be the id');
     expect(() => parseCli(['login', '--code', 'x'], {})).toThrow('--code needs --complete');
+    expect(() => parseCli(['login', '--config-dir', '/x'], {})).toThrow('--config-dir needs --complete');
     expect(() => parseCli(['login', '--complete', id, '--sandbox'], {})).toThrow('cannot be used');
     expect(() => parseCli(['login', '--api-url', 'https://api.tyxter.com/v1'], {})).toThrow('without a path');
     expect(() => parseCli(['login', '--api-url', 'file:///etc'], {})).toThrow('http or https');

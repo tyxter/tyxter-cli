@@ -6,7 +6,7 @@ import { DEFAULT_API_URL, parseCli, helpText } from './args.js';
 import { formatAuthStatus, logout, printableToken, readAuthStatus } from './auth.js';
 import { checkpointListenCursor } from './checkpoint.js';
 import { shellWord } from './command.js';
-import { type ApiAccess, resolveAccess } from './credentials.js';
+import { type ApiAccess, credentialName, resolveAccess } from './credentials.js';
 import { runDoctor } from './doctor.js';
 import { resendListenEvent } from './events.js';
 import { HttpStatusError, printable } from './http.js';
@@ -333,7 +333,7 @@ async function main(): Promise<void> {
           }
           console.log(`Listen rate limited; retrying after ${retryAfterMs}ms`);
         },
-        onProductionEvents: () => printProductionEvents(listenOptions.forwardTo, json),
+        onProductionEvents: () => printProductionEvents(listenOptions, json),
         onForwardFailure: (failure) => {
           printForwardFailure(failure, json, resendCommand({
             eventId: failure.eventId,
@@ -563,7 +563,11 @@ function printCleanupWarning(error: unknown, json: boolean, listenSessionId: str
 }
 
 /** Goes to stderr, so stdout keeps only the listener's own lines. */
-function printProductionEvents(forwardTo: string, json: boolean): void {
+function printProductionEvents(
+  options: { readonly forwardTo: string; readonly profile?: string },
+  json: boolean,
+): void {
+  const { forwardTo } = options;
   if (json) {
     console.error(
       compactJson({ object: 'tyxter_cli_listen_production_events', forward_to: forwardTo }),
@@ -571,7 +575,7 @@ function printProductionEvents(forwardTo: string, json: boolean): void {
     return;
   }
   console.error(
-    `This sandbox key reads your production environment: real events, customer messages included, are forwarded to ${forwardTo}`,
+    `This sandbox ${credentialName(options)} reads your production environment: real events, customer messages included, are forwarded to ${forwardTo}`,
   );
 }
 

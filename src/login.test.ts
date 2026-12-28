@@ -35,6 +35,10 @@ async function startTyxter() {
     /** Runs when the CLI reads the account, which is just before it saves. */
     beforeSave: async () => {},
     onRequest: async (_path: string) => {},
+    /** A status and body to answer with instead. */
+    instead: (_path: string, _form: URLSearchParams): [number, string] | undefined => undefined,
+    /** The environment the server gives, whatever was asked. */
+    givenKind: undefined as FakeSignIn['kind'] | undefined,
   };
   let url = '';
   let count = 0;
@@ -78,6 +82,11 @@ async function startTyxter() {
       response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     };
     const redirect = (location: string) => response.writeHead(302, { location }).end();
+    const instead = fake.instead(pathname, form);
+    if (instead) {
+      response.writeHead(instead[0]).end(instead[1]);
+      return;
+    }
     const holder = signIns.find((one) => one.access === token && !one.revoked);
 
     if (pathname === '/oauth/authorize') {
@@ -115,7 +124,7 @@ async function startTyxter() {
         return;
       }
       pending.delete(requestId);
-      const kind = asked.get('environment') === 'sandbox' ? 'sandbox' : 'production';
+      const kind = fake.givenKind ?? (asked.get('environment') === 'sandbox' ? 'sandbox' : 'production');
       const signIn: FakeSignIn = { kind, access: '', refresh: '', revoked: false };
       signIns.push(signIn);
       json(200, issue(signIn));
@@ -292,7 +301,7 @@ describe.skipIf(process.platform !== 'linux')('tyxter login in a terminal', () =
     });
     await vi.waitFor(() => expect(output.stdout).toContain('Paste the code'), 5000);
     child.stdin!.write('cli_code_wrong\n');
-    await vi.waitFor(() => expect(output.stdout).toContain('That code is not valid'), 5000);
+    await vi.waitFor(() => expect(output.stdout).toContain('wrong or expired'), 5000);
     const page = new URL(tyxter.decide(tyxter.waiting().requestId));
     expect(`${page.origin}${page.pathname}`).toBe(`${tyxter.url}/oauth/cli/code`);
     child.stdin!.write(`${page.searchParams.get('code')}\n`);
@@ -321,6 +330,9 @@ describe('tyxter login for an agent', () => {
       approval_url: `${tyxter.url}/oauth/cli/consent?request_id=cli_req_1`, browser_opened: true,
       next_step: expect.stringContaining('complete_command'),
     });
+    // The answer cannot come back from a browser on another device.
+    expect(started.next_step).toMatch(/another device.*login --sandbox .*--no-browser/);
+    expect(started.next_step).toContain(`--api-url ${tyxter.url} --app-url ${tyxter.url}`);
     expect(Date.parse(started.expires_at!) - Date.now()).toBeGreaterThan(14 * 60_000);
     expect(await browserPage()).toBe('200 A dashboard page');
     expect(tyxter.requests.at(-1)).toBe('GET /oauth/cli/done');
@@ -392,7 +404,7 @@ describe('tyxter login for an agent', () => {
 
     const refused = await complete(started, {}, 'cli_code_wrong');
     expect(refused).toMatchObject({ code: 1, stdout: '' });
-    expect(refused.stderr).toContain('invalid or expired');
+    expect(refused.stderr).toMatch(/wrong or expired.*Copy it.*start over with .*login/);
     const done = await complete(started, {}, page.searchParams.get('code')!);
     expect(done, done.stderr).toMatchObject({ code: 0 });
     expect(await readSignIn('default')).toMatchObject({ environment: { kind: 'production' } });
@@ -420,6 +432,9 @@ describe('tyxter login for an agent', () => {
     const refused = await run(['login', '--no-browser', '--app-url', 'http://127.0.0.1:1']);
     expect(refused).toMatchObject({ code: 1, stdout: '' });
     expect(refused.stderr).toContain('redirect_uri [31mis wrong. (invalid_request)');
+    expect(refused.stderr).not.toContain('--app-url');
+    const noDashboard = await run(['login', '--no-browser'], { TYXTER_APP_URL: '' });
+    expect(noDashboard.stderr).toContain('--app-url');
     const background = await run(['login', '--json', '--api-url', 'http://127.0.0.1:1']);
     expect(background).toMatchObject({ code: 1, stdout: '' });
     expect(background.stderr).toContain('Could not reach the Tyxter API at http://127.0.0.1:1');
@@ -440,6 +455,56 @@ describe('tyxter login for an agent', () => {
     expect(await browserPage()).toBe('500 Go back to your terminal.');
     expect(tyxter.requests).not.toContain('GET /oauth/cli/done');
     await vi.waitFor(() => expect(tyxter.signIns[1]).toMatchObject({ revoked: true }));
+  });
+});
+
+describe('what a login replaces', () => {
+  it('is the profile it started with, also when another shell finishes it', async () => {
+    await signedIn();
+    const before = await readSignIn('default');
+    const started = await login(['--no-browser'], { TYXTER_PROFILE: 'work' });
+    const code = new URL(tyxter.decide(tyxter.waiting().requestId)).searchParams.get('code')!;
+    const done = await complete(started, { TYXTER_CONFIG_DIR: '', TYXTER_API_URL: '' }, code);
+    expect(done, done.stderr).toMatchObject({ code: 0 });
+    expect(JSON.parse(done.stdout)).toMatchObject({
+      warnings: [expect.stringContaining(`TYXTER_PROFILE=work and TYXTER_CONFIG_DIR=${config}`)],
+    });
+    expect(await readSignIn('default')).toEqual(before);
+    expect(await readSignIn('work')).toMatchObject({ access_token: tyxter.signIns[1]!.access });
+    expect(tyxter.signIns.map((one) => one.revoked)).toEqual([false, false]);
+
+    const browser = await login([], { TYXTER_PROFILE: 'work' });
+    expect(await complete(browser, { TYXTER_CONFIG_DIR: '' })).toMatchObject({ code: 0 });
+    expect(tyxter.signIns.map((one) => one.revoked)).toEqual([false, true, false]);
+  });
+
+  it('may be a damaged file, but never one that a newer version wrote', async () => {
+    await mkdir(config);
+    const file = join(config, 'credentials.json');
+    await writeFile(file, '{"version":');
+    const other = await run(['checkpoint']);
+    expect(other.code).toBe(1);
+    expect(other.stderr).toMatch(/damaged.*login/);
+    await signedIn();
+    expect(await readSignIn('default')).toMatchObject({ api_url: tyxter.url });
+
+    const newer = JSON.stringify({ version: 2, sign_ins: {} });
+    await writeFile(file, newer);
+    tyxter.requests.length = 0;
+    const refused = await run(['login']);
+    expect(refused).toMatchObject({ code: 1, stdout: '' });
+    expect(refused.stderr).toContain('newer version');
+    expect(await readFile(file, 'utf8')).toBe(newer);
+    expect(tyxter.requests).toEqual([]);
+  });
+
+  it('is nothing when the server gives the other environment', async () => {
+    tyxter.givenKind = 'production';
+    const done = await complete(await login(['--sandbox']));
+    expect(done.code).toBe(1);
+    expect(done.stderr).toContain('not for sandbox');
+    expect(await readSignIn('sandbox')).toBeNull();
+    expect(tyxter.signIns).toMatchObject([{ revoked: true }]);
   });
 });
 
@@ -506,17 +571,26 @@ describe('a stored sign-in', () => {
   });
 
   it('keeps listen running across a renewal and a refused token', async () => {
-    // The SDK renews a minute before the end, so this one is due after a second.
-    tyxter.expiresIn = 61;
+    // The SDK renews five minutes before the end, so this one is due after a second.
+    tyxter.expiresIn = 301;
     await signedIn(['--sandbox']);
     tyxter.authorizations.length = 0;
+    let refusals = 0;
+    tyxter.instead = (_path, form) => {
+      if (form.get('grant_type') !== 'refresh_token') return undefined;
+      refusals += 1;
+      return [503, ''];
+    };
     const { child, output, exit } = start([
       ...cli, 'listen', '--json', '--forward-to', `${tyxter.url}/hook`,
       '--poll-interval-ms', '50', '--max-poll-interval-ms', '50',
     ]);
     const tokens = () => [...new Set(tyxter.authorizations)];
-    await vi.waitFor(() => expect(tokens().length).toBeGreaterThan(1), 8000);
-    expect(tokens()[0]).toBe('tyxter_at_sandbox_secret1');
+    // An API that cannot renew now does not end a token that still works.
+    await vi.waitFor(() => expect(refusals).toBeGreaterThan(3), 8000);
+    expect(tokens()).toEqual(['tyxter_at_sandbox_secret1']);
+    tyxter.instead = () => undefined;
+    await vi.waitFor(() => expect(tokens()[1]).toBe('tyxter_at_sandbox_secret2'), 8000);
 
     // The server refuses the token before its time.
     tyxter.expiresIn = 3600;
@@ -534,6 +608,19 @@ describe('a stored sign-in', () => {
     expect(ended.code).toBe(1);
     expect(ended.stderr).toMatch(/sandbox sign-in on this computer has ended\. Run .*login --sandbox/);
     expectNoSecrets();
+  });
+
+  it('is what the messages of a command name', async () => {
+    await signedIn(['--sandbox']);
+    tyxter.instead = (path) => path !== '/v1/webhook-events/listen' ? undefined : [200, JSON.stringify({
+      object: 'webhook_event_listen', has_more: false, next_cursor: 'cur_1',
+      data: [{ id: 'out_1', type: 'message.received', payload: { environment: 'production' } }],
+    })];
+    const listen = await run(['listen', '--once', '--forward-to', `${tyxter.url}/hook`]);
+    expect(listen.stderr).toContain('This sandbox sign-in reads your production environment');
+    tyxter.instead = (path) => path.startsWith('/v1/') ? [500, 'one\u001b[2J\ntwo\u009b'] : undefined;
+    const failed = await run(['checkpoint']);
+    expect(failed.stderr).toContain('one[2J\ntwo\n');
   });
 
   it('stops a command when another login puts a different project in its place', async () => {

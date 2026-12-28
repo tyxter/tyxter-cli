@@ -17,6 +17,8 @@ for cutover validation, not as a durable production transport.
 
 ## Quick Start
 
+> `login` is not released yet: it needs the next versions of this CLI and of the Tyxter API. Until then, use an API key.
+
 Requires Node.js 22.12 or newer. Run the published npm package directly; Docker,
 pnpm, and a source checkout are optional:
 
@@ -123,7 +125,8 @@ process it leaves behind waits for the browser:
 
 `complete_command` waits until the person decided. It exits 0 when this computer is signed in,
 or 1 with the reason on stderr, and works also when the approval came first. With
-`waiting_for_code`, put the code of the page in place of `CODE` in that command.
+`waiting_for_code`, put the code of the page in place of `CODE` in that command. The login keeps
+its `TYXTER_PROFILE` and directory, whatever shell finishes it.
 
 ## Sandbox Keys From January 19, 2027
 

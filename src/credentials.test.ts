@@ -51,6 +51,34 @@ describe('the credential of a command', () => {
     }
   });
 
+  it('reads the environment of an access token that is passed as a key', async () => {
+    for (const [apiKey, environment] of [
+      ['tyxter_at_live_1', 'production'], ['tyxter_at_sandbox_1', 'sandbox'],
+      ['tx_live_1', 'production'], ['tx_sandbox_1', 'sandbox'],
+    ]) {
+      expect(await resolveAccess({ apiKey }, 'sandbox')).toMatchObject({ apiKey, environment });
+    }
+  });
+
+  it('sends a request again only for a refused sign-in token', async () => {
+    await writeSignIn(signIn('sandbox'), 'sandbox');
+    const access = await resolveAccess({}, 'sandbox');
+    request.mockImplementation(async () =>
+      Response.json({ error: { code: 'organization_suspended' } }, { status: 401 }));
+    const response = await access.fetchFn(`${API}/v1/account`, { headers: { authorization: '' } });
+    expect([response.status, request.mock.calls.length]).toEqual([401, 1]);
+    expect(await response.json()).toEqual({ error: { code: 'organization_suspended' } });
+  });
+
+  it('stops when the sign-in moves to another API while a command runs', async () => {
+    await writeSignIn(signIn('sandbox'), 'sandbox');
+    const access = await resolveAccess({}, 'sandbox');
+    await writeSignIn(signIn('sandbox', { api_url: 'https://other.test' }), 'sandbox');
+    const sent = access.fetchFn(`${API}/v1/account`, { headers: { authorization: '' } });
+    await expect(sent).rejects.toThrow('was replaced');
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('refuses a token that is not from a sign-in', async () => {
     await writeSignIn(signIn('sandbox', { access_token: 'tx_live_key' }), 'sandbox');
     await expect(resolveAccess({}, 'sandbox')).rejects.toThrow('cannot use the sign-in');

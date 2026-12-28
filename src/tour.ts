@@ -18,6 +18,8 @@ export interface TourOptions {
   readonly idempotencyKey?: string;
   readonly pollAttempts: number;
   readonly pollIntervalMs: number;
+  /** The stored sign-in in use; absent with a key. */
+  readonly profile?: string;
   readonly fetchFn?: FetchLike;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -56,6 +58,7 @@ export async function runTour(options: TourOptions): Promise<TourResult> {
     traceId: options.traceId,
     idempotencyKey: options.idempotencyKey,
     metadata: { source: 'tyxter-cli-tour' },
+    profile: options.profile,
     fetchFn: options.fetchFn,
   });
 

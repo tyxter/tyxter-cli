@@ -167,6 +167,8 @@ export const OAuthErrorSchema = z.object({
 
 const LoginFileBaseSchema = z.object({
   environment: EnvironmentKindSchema,
+  /** Where the sign-in is stored, whatever TYXTER_PROFILE is where the login is finished. */
+  profile: z.string(),
   expires_at: z.iso.datetime(),
 });
 

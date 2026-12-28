@@ -1,22 +1,31 @@
-import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-type Runtime = Pick<NodeJS.Process, 'argv' | 'execArgv' | 'execPath' | 'platform'>;
+interface Runtime
+  extends Pick<NodeJS.Process, 'argv' | 'execArgv' | 'execPath' | 'platform'> {
+  /** Where this module really is, with every link followed. */
+  readonly module: string;
+}
+
+const current: Runtime = {
+  argv: process.argv,
+  execArgv: process.execArgv,
+  execPath: process.execPath,
+  platform: process.platform,
+  module: fileURLToPath(import.meta.url),
+};
 
 /** What starts this same CLI again: the runtime, its flags and the script. */
-export function cliArgv(runtime: Runtime = process): string[] {
+export function cliArgv(runtime: Runtime = current): string[] {
   return [runtime.execPath, ...runtime.execArgv, runtime.argv[1] ?? ''];
 }
 
 /**
- * A command line the reader can run as it is. Someone who came through npx has
- * no `tyxter` on their PATH, and neither has a source checkout.
+ * A command line the reader can run as it is. npx runs every install of this
+ * package, also one that put no `tyxter` on the PATH; a source checkout is not one.
  */
-export function cliCommand(args: readonly string[], runtime: Runtime = process): string {
-  const script = (runtime.argv[1] ?? '').replaceAll('\\', '/');
-  let start: string[];
-  if (/\/_npx\/|\/node_modules\/\.bin\//.test(script)) start = ['npx', '@tyxter/cli'];
-  else if (basename(script) === 'tyxter') start = ['tyxter'];
-  else {
+export function cliCommand(args: readonly string[], runtime: Runtime = current): string {
+  let start = ['npx', '@tyxter/cli'];
+  if (!runtime.module.replaceAll('\\', '/').includes('/node_modules/@tyxter/cli/')) {
     const [node, ...rest] = cliArgv(runtime);
     // PowerShell does not run a quoted path, and Windows installs Node in one with spaces.
     start = [runtime.platform === 'win32' ? 'node' : node!, ...rest];

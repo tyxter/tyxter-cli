@@ -24,7 +24,8 @@ afterEach(async () => {
 });
 
 const failed = {
-  status: 'failed', environment: 'sandbox', message: 'No.', expires_at: new Date().toISOString(),
+  status: 'failed', environment: 'sandbox', profile: 'sandbox', message: 'No.',
+  expires_at: new Date().toISOString(),
 } as const;
 
 describe('the file of one login', () => {

@@ -20,6 +20,20 @@ describe('the answer to a sign-in', () => {
     }
   });
 
+  it('reaches only this computer, at one address', async () => {
+    const callback = await openLoginCallback({ state: 's', issuer: 'i' });
+    try {
+      const { port } = new URL(callback.redirectUri);
+      expect((await fetch(callback.redirectUri)).status).toBe(400);
+      // Both are this computer too, and a server open to the network answers there.
+      for (const host of ['127.0.0.2', '[::1]']) {
+        await expect(fetch(`http://${host}:${port}/callback`)).rejects.toThrow('fetch failed');
+      }
+    } finally {
+      await callback.close();
+    }
+  });
+
   it('does not hold the command when the browser went away', async () => {
     const callback = await openLoginCallback({ state: 's', issuer: 'i' });
     const leaving = new AbortController();
