@@ -17,8 +17,6 @@ for cutover validation, not as a durable production transport.
 
 ## Quick Start
 
-> `login` is not released yet: it comes with the next version of this CLI. Until then, use an API key.
-
 Requires Node.js 22.12 or newer. Run the published npm package directly; Docker,
 pnpm, and a source checkout are optional:
 

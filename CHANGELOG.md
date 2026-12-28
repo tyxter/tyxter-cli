@@ -8,6 +8,8 @@ section of this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Added
 
 - `tyxter login` signs in on your computer without an API key. It opens the browser, a person
@@ -105,7 +107,8 @@ First stable release, after the `0.1.0-alpha` container previews.
 - Malformed webhook signatures are rejected without throwing.
 - The tour demo receiver stays up on malformed signatures and non-JSON bodies.
 
-[Unreleased]: https://github.com/tyxter/tyxter-cli/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/tyxter/tyxter-cli/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/tyxter/tyxter-cli/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/tyxter/tyxter-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/tyxter/tyxter-cli/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/tyxter/tyxter-cli/compare/v0.1.2...v0.1.3
