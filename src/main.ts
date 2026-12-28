@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
-import { DEFAULT_API_URL, parseCli, helpText } from './args.js';
+import { parseCli, helpText } from './args.js';
+import { formatAuthStatus, logout, printableToken, readAuthStatus } from './auth.js';
 import { checkpointListenCursor } from './checkpoint.js';
+import { CLI_VERSION, EXAMPLE_FORWARD_URL, printedCommand } from './command.js';
+import { type ApiAccess, credentialName, resolveAccess } from './credentials.js';
 import { runDoctor } from './doctor.js';
 import { resendListenEvent } from './events.js';
-import { HttpStatusError } from './http.js';
+import { HttpStatusError, printable } from './http.js';
 import {
   createWebhookListenSession,
   disableWebhookListenSession,
 } from './listen-session.js';
 import { type ForwardFailure, runListener } from './listener.js';
+import { completeLogin, runBackgroundLogin, runLogin } from './login.js';
 import { tailWebhookLogs } from './logs.js';
 import type { WebhookEventLog } from './schemas.js';
 import { simulateInboundMessage } from './simulate.js';
@@ -22,15 +26,49 @@ import { runTour } from './tour.js';
 async function main(): Promise<void> {
   try {
     const command = parseCli(process.argv.slice(2), process.env);
+    // The SDK finds its file through this variable only.
+    if (command.configDir) process.env.TYXTER_CONFIG_DIR = resolve(command.configDir);
     if (command.kind === 'version') {
-      const metadata = JSON.parse(
-        readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
-      ) as { version: string };
-      console.log(metadata.version);
+      console.log(CLI_VERSION);
       return;
     }
     if (command.kind === 'help') {
       console.log(helpText());
+      return;
+    }
+
+    if (command.kind === 'login') return await runLogin(command.options);
+    if (command.kind === 'login-background') {
+      return await runBackgroundLogin(command.options, command.id);
+    }
+    if (command.kind === 'login-complete') return await completeLogin(command.options);
+
+    if (command.kind === 'logout') {
+      const { environment } = command.options;
+      const result = await logout(command.options);
+      if (!result.signedIn) {
+        console.log(`There is no ${environment} sign-in on this computer.`);
+        return;
+      }
+      console.log(`Signed out: the ${environment} sign-in was removed from this computer.`);
+      if (result.revokeError) {
+        console.error(
+          `It could not be ended on the server (${result.revokeError}). Revoke it on the API keys page of the dashboard.`,
+        );
+      }
+      return;
+    }
+
+    if (command.kind === 'auth-status') {
+      const { json, ...options } = command.options;
+      const status = await readAuthStatus(options);
+      console.log(json ? compactJson(status) : formatAuthStatus(status));
+      process.exitCode = status.ok ? 0 : 1;
+      return;
+    }
+
+    if (command.kind === 'auth-token') {
+      console.log(await printableToken(command.options));
       return;
     }
 
@@ -50,9 +88,11 @@ async function main(): Promise<void> {
         signingSecret: explicitSigningSecret,
         ttlSeconds,
         reason,
-        ...listenOptions
+        ...commandOptions
       } = command.options;
-      assertProductionApiKey(listenOptions.apiKey);
+      const access = await resolveAccess(commandOptions, 'production');
+      assertProduction(access);
+      const listenOptions = { ...commandOptions, ...access };
       const listenerState = await resolveListenerState({
         stateDir,
         signingSecret: explicitSigningSecret,
@@ -69,6 +109,7 @@ async function main(): Promise<void> {
         session = await createWebhookListenSession({
           apiUrl: listenOptions.apiUrl,
           apiKey: listenOptions.apiKey,
+          fetchFn: listenOptions.fetchFn,
           ttlSeconds,
           reason,
           signal: controller.signal,
@@ -181,6 +222,7 @@ async function main(): Promise<void> {
               const disabled = await disableWebhookListenSession({
                 apiUrl: listenOptions.apiUrl,
                 apiKey: listenOptions.apiKey,
+                fetchFn: listenOptions.fetchFn,
                 listenSessionId: session.id,
               });
               if (json) {
@@ -214,9 +256,10 @@ async function main(): Promise<void> {
         json,
         signingSecret: explicitSigningSecret,
         fromNow,
-        ...listenOptions
+        ...commandOptions
       } = command.options;
-      assertSandboxApiKey(listenOptions.apiKey, 'tyxter listen');
+      const access = await sandboxAccess(commandOptions, 'listen');
+      const listenOptions = { ...commandOptions, ...access };
       const listenerState = await resolveListenerState({
         stateDir,
         signingSecret: explicitSigningSecret,
@@ -227,6 +270,7 @@ async function main(): Promise<void> {
         const checkpoint = await checkpointListenCursor({
           apiUrl: listenOptions.apiUrl,
           apiKey: listenOptions.apiKey,
+          fetchFn: listenOptions.fetchFn,
           cursor: startCursor ?? undefined,
           eventType: listenOptions.eventType,
           eventTypes: listenOptions.eventTypes,
@@ -288,14 +332,14 @@ async function main(): Promise<void> {
           }
           console.log(`Listen rate limited; retrying after ${retryAfterMs}ms`);
         },
-        onProductionEvents: () => printProductionEvents(listenOptions.forwardTo, json),
+        onProductionEvents: () => printProductionEvents(listenOptions, json),
         onForwardFailure: (failure) => {
-          printForwardFailure(failure, json, resendCommand({
-            eventId: failure.eventId,
-            forwardTo: listenOptions.forwardTo,
-            apiUrl: listenOptions.apiUrl,
-            stateDir,
-          }));
+          printForwardFailure(failure, json, printedCommand('events resend', access, [
+            failure.eventId,
+            '--forward-to',
+            listenOptions.forwardTo,
+            ...(stateDir === DEFAULT_STATE_DIR ? [] : ['--state-dir', stateDir]),
+          ]));
         },
         onBatch: async ({ delivered, failed, eventIds, cursor, hasMore }) => {
           await writeListenerState(stateDir, {
@@ -333,7 +377,7 @@ async function main(): Promise<void> {
     if (command.kind === 'checkpoint') {
       const { stateDir, json, signingSecret: explicitSigningSecret, ...checkpointOptions } =
         command.options;
-      assertSandboxApiKey(checkpointOptions.apiKey, 'tyxter checkpoint');
+      const access = await sandboxAccess(checkpointOptions, 'checkpoint');
       const listenerState = await resolveListenerState({
         stateDir,
         signingSecret: explicitSigningSecret,
@@ -341,6 +385,7 @@ async function main(): Promise<void> {
       });
       const result = await checkpointListenCursor({
         ...checkpointOptions,
+        ...access,
         cursor: listenerState.cursor ?? undefined,
       });
       await writeListenerState(stateDir, {
@@ -362,8 +407,8 @@ async function main(): Promise<void> {
     }
 
     if (command.kind === 'doctor') {
-      assertSandboxApiKey(command.options.apiKey, 'tyxter doctor');
-      const result = await runDoctor(command.options);
+      const access = await sandboxAccess(command.options, 'doctor');
+      const result = await runDoctor({ ...command.options, ...access });
       printJson(result, command.options.json);
       process.exitCode = result.ok ? 0 : 1;
       return;
@@ -377,13 +422,14 @@ async function main(): Promise<void> {
     if (command.kind === 'events-resend') {
       const { stateDir, json, signingSecret: explicitSigningSecret, ...resendOptions } =
         command.options;
-      assertSandboxApiKey(resendOptions.apiKey, 'tyxter events resend');
+      const access = await sandboxAccess(resendOptions, 'events resend');
       const listenerState = await resolveListenerState({
         stateDir,
         signingSecret: explicitSigningSecret,
       });
       const result = await resendListenEvent({
         ...resendOptions,
+        ...access,
         signingSecret: listenerState.signingSecret,
       });
       if (json) {
@@ -397,7 +443,9 @@ async function main(): Promise<void> {
     }
 
     if (command.kind === 'logs-tail') {
-      const { json, ...tailOptions } = command.options;
+      const { json, ...commandOptions } = command.options;
+      const access = await resolveAccess(commandOptions, 'sandbox');
+      const tailOptions = { ...commandOptions, ...access };
       const controller = new AbortController();
       process.once('SIGINT', () => controller.abort());
       process.once('SIGTERM', () => controller.abort());
@@ -413,18 +461,19 @@ async function main(): Promise<void> {
     }
 
     if (command.kind === 'tour') {
-      assertSandboxApiKey(command.options.apiKey, 'tyxter tour');
+      const access = await sandboxAccess(command.options, 'tour');
       const state = await resolveListenerState({
         stateDir: command.options.stateDir,
         signingSecret: command.options.signingSecret,
       });
       if (!command.options.json) {
-        console.log(`Running tour against ${command.options.apiUrl}`);
+        console.log(`Running tour against ${access.apiUrl}`);
         console.log(`Forwarding webhooks to ${command.options.forwardTo}`);
         console.log(`Local signing secret: ${state.signingSecret}`);
       }
       const result = await runTour({
         ...command.options,
+        ...access,
         signingSecret: state.signingSecret,
         onStep: command.options.json ? undefined : (message) => console.log(`tour: ${message}`),
       });
@@ -443,14 +492,14 @@ async function main(): Promise<void> {
       return;
     }
 
-    assertSandboxApiKey(command.options.apiKey, 'tyxter simulate inbound');
-    const result = await simulateInboundMessage(command.options);
+    const access = await sandboxAccess(command.options, 'simulate inbound');
+    const result = await simulateInboundMessage({ ...command.options, ...access });
     printJson(result, command.options.json);
   } catch (error) {
     process.exitCode = 1;
     if (error instanceof HttpStatusError) {
       console.error(error.message);
-      if (error.body) console.error(error.body);
+      if (error.body) console.error(error.body.split('\n').map(printable).join('\n'));
       return;
     }
     console.error(error instanceof Error ? error.message : String(error));
@@ -465,18 +514,27 @@ function compactJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function assertProductionApiKey(apiKey: string): void {
-  if (!apiKey.startsWith('tx_live_')) {
-    throw new Error(
-      'tyxter listen prod requires a production API key (tx_live_...). Use tyxter listen for sandbox keys.',
-    );
-  }
+function assertProduction(access: ApiAccess): void {
+  if (access.environment === 'production') return;
+  const listen = printedCommand('listen', access, ['--forward-to', EXAMPLE_FORWARD_URL]);
+  throw new Error(
+    access.profile === undefined
+      ? `listen prod requires a production API key (tx_live_...). For a sandbox key, run \`${listen}\``
+      : `listen prod requires a production sign-in, and profile "${access.profile}" holds a sandbox one. Choose another profile, or run \`${listen}\``,
+  );
 }
 
-function assertSandboxApiKey(apiKey: string, commandName: string): void {
-  if (!apiKey.startsWith('tx_live_')) return;
+async function sandboxAccess(
+  options: Parameters<typeof resolveAccess>[0],
+  commandName: string,
+): Promise<ApiAccess> {
+  const access = await resolveAccess(options, 'sandbox');
+  if (access.environment === 'sandbox') return access;
+  const listen = printedCommand('listen prod', access, ['--forward-to', EXAMPLE_FORWARD_URL]);
   throw new Error(
-    `${commandName} only supports sandbox API keys. Use tyxter listen prod for a short-lived production listen session.`,
+    access.profile === undefined
+      ? `${commandName} only supports sandbox API keys. For a short-lived production listen session, run \`${listen}\``
+      : `${commandName} only supports a sandbox sign-in, and profile "${access.profile}" holds a production one. Choose another profile, or for a short-lived production listen session run \`${listen}\``,
   );
 }
 
@@ -506,7 +564,11 @@ function printCleanupWarning(error: unknown, json: boolean, listenSessionId: str
 }
 
 /** Goes to stderr, so stdout keeps only the listener's own lines. */
-function printProductionEvents(forwardTo: string, json: boolean): void {
+function printProductionEvents(
+  options: { readonly forwardTo: string; readonly profile?: string },
+  json: boolean,
+): void {
+  const { forwardTo } = options;
   if (json) {
     console.error(
       compactJson({ object: 'tyxter_cli_listen_production_events', forward_to: forwardTo }),
@@ -514,7 +576,7 @@ function printProductionEvents(forwardTo: string, json: boolean): void {
     return;
   }
   console.error(
-    `This sandbox key reads your production environment: real events, customer messages included, are forwarded to ${forwardTo}`,
+    `This sandbox ${credentialName(options)} reads your production environment: real events, customer messages included, are forwarded to ${forwardTo}`,
   );
 }
 
@@ -552,22 +614,6 @@ const FORWARD_FAILURE_LABELS: Record<Exclude<ForwardFailure['kind'], 'http_statu
   connection_refused: 'connection refused',
   request_failed: 'request failed',
 };
-
-function resendCommand(input: {
-  eventId: string;
-  forwardTo: string;
-  apiUrl: string;
-  stateDir: string;
-}): string {
-  const args = ['tyxter', 'events', 'resend', input.eventId, '--forward-to', input.forwardTo];
-  if (input.apiUrl !== DEFAULT_API_URL) args.push('--api-url', input.apiUrl);
-  if (input.stateDir !== DEFAULT_STATE_DIR) args.push('--state-dir', input.stateDir);
-  return args.map(shellWord).join(' ');
-}
-
-function shellWord(value: string): string {
-  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
-}
 
 function formatWebhookEvent(event: WebhookEventLog): string {
   const attempt = event.attempts[event.attempts.length - 1];

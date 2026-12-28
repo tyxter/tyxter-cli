@@ -244,6 +244,18 @@ describe('webhook logs tail', () => {
     },
   );
 
+  it('names the sign-in when that is what started to read production', async () => {
+    let polls = 0;
+    const tail = tailWebhookLogs({
+      apiUrl: 'http://api.test', apiKey: 'sign-in', profile: 'sandbox', last: 0, pollIntervalMs: 1,
+      fetchFn: async () => Response.json(listResponse([
+        eventIn(polls++ === 0 ? 'sandbox' : 'production', `event_${polls}`),
+      ])),
+      sleep: async () => {},
+    });
+    await expect(tail).rejects.toThrow('This sandbox sign-in now reads your production environment');
+  });
+
   it('shows the first match of a key that already read production, however old', async () => {
     const controller = new AbortController();
     const emitted: string[] = [];

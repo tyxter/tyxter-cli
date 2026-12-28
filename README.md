@@ -1,9 +1,10 @@
 # Tyxter CLI
 
-Local developer CLI for Tyxter Messaging webhook testing. The default workflow
-long-polls Tyxter with a sandbox API key and forwards each event payload to a
-local URL with the same `tyxter-webhook-id`, `tyxter-webhook-timestamp`, and
-`tyxter-webhook-signature` headers as normal webhook delivery.
+Local developer CLI for Tyxter Messaging: sign in on your computer without an
+API key, and test webhooks. The default workflow long-polls Tyxter with a sandbox
+sign-in or API key and forwards each event payload to a local URL with the same
+`tyxter-webhook-id`, `tyxter-webhook-timestamp`, and `tyxter-webhook-signature`
+headers as normal webhook delivery.
 
 You do not need to register a normal dashboard webhook endpoint for local
 sandbox testing. The listener reads sandbox events through
@@ -16,16 +17,29 @@ for cutover validation, not as a durable production transport.
 
 ## Quick Start
 
+> `login` is not released yet: it comes with the next version of this CLI. Until then, use an API key.
+
 Requires Node.js 22.12 or newer. Run the published npm package directly; Docker,
 pnpm, and a source checkout are optional:
 
 ```bash
-npx @tyxter/cli --version
-npx @tyxter/cli --help
+npx @tyxter/cli login --sandbox
+npx @tyxter/cli listen --from-now --forward-to http://localhost:3000/webhooks/tyxter
+```
+
+`login` opens the browser, where an owner or admin of the project approves with one
+click. No key to create, copy or store. Without `--sandbox` it signs in to production.
+[Sign In](#sign-in) has the details, also for a computer without a browser and for agents.
+
+On a server, in CI or in Docker, use an API key instead:
+
+```bash
 # Load TYXTER_API_KEY from your secret manager or ignored local env file.
 # It must be a tx_sandbox_ key; keep its value out of command history.
 npx @tyxter/cli listen --from-now --forward-to http://localhost:3000/webhooks/tyxter
 ```
+
+A key is used before a sign-in, so remove `TYXTER_API_KEY` where you want the sign-in.
 
 The listener prints its local signing secret on startup. Set the same value in
 your app's webhook verifier. Alternatively, supply a local test secret to both
@@ -51,6 +65,72 @@ It runs the exact matching version of `@tyxter/cli`.
 `--from-now` checkpoints existing sandbox events before listening. Omit it when
 you want to replay pending events. With no saved cursor, a key that reads production
 starts at the end of the stream and replays nothing.
+
+## Sign In
+
+```bash
+npx @tyxter/cli login             # production
+npx @tyxter/cli login --sandbox   # sandbox
+npx @tyxter/cli auth status       # what is used now, and why
+npx @tyxter/cli logout --sandbox  # ends the sign-in, here and on the server
+```
+
+`login` prints a link and opens it in the browser. The answer comes back to a port on
+`127.0.0.1`, open only while the login waits, at most 15 minutes. If the API refuses the
+request, the terminal says why and no browser opens.
+
+A computer keeps one sign-in for each environment. `listen prod` uses the production one and
+the other commands the sandbox one, just as they need those keys. A new login replaces the one
+before it and ends it on the server.
+
+The Tyxter JavaScript SDK owns the file with the sign-ins and renews their tokens, so a running
+`listen` continues past the life of one token. The file is private to your user, in
+`~/.config/tyxter` (`%APPDATA%\Tyxter` on Windows).
+
+| Setting | Effect |
+| --- | --- |
+| `--api-url`, `TYXTER_API_URL` | The API to sign in to. Later commands use the API of the sign-in, and refuse to send it to another one. |
+| `--profile`, `TYXTER_PROFILE` | Names the stored sign-in, for both environments. Default: `default` for production, `sandbox` for sandbox. |
+| `--config-dir`, `TYXTER_CONFIG_DIR` | Directory of the stored sign-ins. |
+
+Every command that uses a sign-in takes these flags, and a flag wins over its variable. The
+commands that the CLI prints carry the flags they need. They work from any shell that does not set
+`TYXTER_PROFILE` itself. `--profile`
+with an API key is refused, because the key would be used.
+
+For a request from another program, `auth token` prints a valid access token and nothing else:
+
+```bash
+curl https://api.tyxter.com/v1/account \
+  -H "Authorization: Bearer $(npx @tyxter/cli auth token)"
+```
+
+`auth status` shows the organization, project and environment of the API key and of each
+sign-in, and never a secret. It exits 1 when no credential in use works.
+
+### Without A Browser On This Computer
+
+`login --no-browser` prints a link for any browser. After the approval, the page shows a code
+to paste in the terminal. This is the default over SSH and on Linux without a display. For a
+Tyxter that is not `https://tyxter.com`, name its dashboard with `--app-url` or `TYXTER_APP_URL`.
+
+### From An Agent Or A Script
+
+Without a terminal, or with `--json`, `login` prints one JSON object and exits 0 at once. A
+process it leaves behind waits for the browser:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `waiting_for_approval`, or `waiting_for_code` with `--no-browser` |
+| `approval_url` | The link for the person who approves |
+| `browser_opened` | Whether the link was also opened in this computer's browser |
+| `expires_at` | When the link ends |
+| `complete_command` | The exact command that finishes this login |
+| `next_step` | What to do with these, in words |
+
+`complete_command` waits until the person decided. It exits 0 when this computer is signed in,
+or 1 with the reason on stderr, and works also when the approval came first. With
+`waiting_for_code`, put the code of the page in place of `CODE` in that command.
 
 ## Sandbox Keys From January 19, 2027
 
@@ -164,6 +244,15 @@ docker run --rm \
 
 ```bash
 tyxter --version
+tyxter login
+tyxter login --sandbox
+tyxter login --no-browser
+tyxter login --json
+tyxter login --complete <id>
+tyxter login --complete <id> --code <code>
+tyxter logout
+tyxter auth status
+tyxter auth token
 tyxter listen
 tyxter listen prod --api-key tx_live_... --forward-to http://localhost:3000/webhooks/tyxter
 tyxter listen --from-now
@@ -181,7 +270,7 @@ tyxter tour --from +5511988887777 --to +15557650000
 ```
 
 `doctor` checks that state is writable, the sandbox listen endpoint accepts the
-API key, and the forward URL accepts a signed diagnostic webhook. `status`
+API key or sign-in, and the forward URL accepts a signed diagnostic webhook. `status`
 prints the persisted local signing secret and cursor. `listen --from-now`
 performs the same checkpoint before starting the listener, which avoids
 forwarding historical events in one command.
@@ -216,7 +305,7 @@ batch, so an interrupted event may be replayed when the listener restarts.
 
 A failed forward (a non-2xx answer, the 30-second deadline, or a refused
 connection) does not stop the listener. The CLI reports it on stderr with the
-event id, the event type, the failure and the `tyxter events resend` command
+event id, the event type, the failure and the `npx @tyxter/cli events resend` command
 that replays it, then forwards the next events. The cursor still advances past
 that page, so the listener does not retry the failed event; replay it once your
 handler is fixed. With `--json`, the report is a
@@ -224,8 +313,8 @@ handler is fixed. With `--json`, the report is a
 when any of its forwards failed. `listen prod` reports failures without a replay
 command, because `events resend` accepts only sandbox keys.
 
-`listen prod` requires a `tx_live_...` key and is intentionally finite. By
-default it opens a five-minute listen session
+`listen prod` requires a production sign-in or a `tx_live_...` key and is
+intentionally finite. By default it opens a five-minute listen session
 (`TYXTER_WEBHOOK_LISTEN_TTL_SECONDS=300`), passes `listen_session_id` to
 `GET /v1/webhook-events/listen`, and calls
 `DELETE /v1/webhook-events/listen-sessions/:id` during cleanup. It does not
@@ -432,6 +521,9 @@ Optional environment variables: `TYXTER_API_URL`, `TYXTER_TOUR_PORT`,
 
 ## Security Notes
 
+- On your own computer, prefer `login` to a key: its tokens are short-lived, stay out of your
+  shell and project files, and end with `logout` or on the API keys page of the dashboard.
+- `auth token` prints a secret. Use it inside a command, not in logs or issues.
 - Use sandbox keys for the default listener, checkpoint, doctor, tour, simulate,
   and local resend commands.
 - Use live keys only with `listen prod`, which opens a short-lived session and

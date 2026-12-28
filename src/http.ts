@@ -82,6 +82,11 @@ async function sleep(ms: number, signal: AbortSignal | undefined): Promise<void>
   await delay(ms, undefined, { signal });
 }
 
+/** Text from outside on one line, without characters that move or restyle a terminal. */
+export function printable(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '');
+}
+
 /** The system error code behind a failed fetch, such as ECONNREFUSED. */
 export function requestErrorCode(error: unknown): string | undefined {
   if (!(error instanceof Error) || !(error.cause instanceof Error)) return undefined;

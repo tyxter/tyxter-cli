@@ -10,10 +10,11 @@ npx @tyxter/cli --help
 npx tyxter-cli --help
 ```
 
-Set `TYXTER_API_KEY` to your sandbox key in your environment, then start the
+Sign in, or set `TYXTER_API_KEY` to your sandbox key in your environment, then start the
 listener with either package:
 
 ```bash
+npx tyxter-cli login --sandbox
 npx tyxter-cli listen --from-now --forward-to http://localhost:3000/webhooks/tyxter
 ```
 

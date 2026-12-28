@@ -12,6 +12,11 @@ local URL, re-signing the payload with the same `tyxter-webhook-id`,
 delivery. Customers use it to test webhook handlers without exposing a public
 URL or registering a dashboard endpoint.
 
+Commands take an API key, or the sign-in that `tyxter login` stored. A key wins. The `tyxter`
+SDK (`tyxter/sign-in`) owns the file with the sign-ins, its lock and the renewal of tokens:
+never read, write or parse that file here. `src/credentials.ts` turns either credential into a
+`fetchFn` that puts the token of the moment in each request, so pass that `fetchFn` to every API call.
+
 Normal listener commands use sandbox keys. The only live-key path is
 `listen prod`, an explicit finite diagnostic that creates a short-lived
 production listen session, passes `listen_session_id` while polling, and
@@ -54,6 +59,14 @@ cursor moves past the page. `listen --once` exits 1 when a forward failed.
 - `src/main.ts` — CLI entrypoint and command dispatcher.
 - `src/args.ts` — `parseCli` and help text. Adjust here when adding flags.
 - `src/http.ts` — HTTP failures and bounded request/cancellation helpers.
+- `src/credentials.ts` — key or stored sign-in for a command, with its environment check.
+- `src/login.ts` — `login` in a terminal, as JSON with a background process, and `--complete`.
+- `src/login-callback.ts` — the 127.0.0.1 server that takes the browser's one answer.
+- `src/login-file.ts` — the 0600 file one JSON login shares between its processes.
+- `src/oauth.ts` — approval request, code exchange and revocation.
+- `src/command.ts` — writes every command the CLI prints, with the flags its target needs.
+- `src/browser.ts` — opens a link without a shell.
+- `src/auth.ts` — `auth status`, `auth token` and `logout`.
 - `src/checkpoint.ts` — advances the listen cursor without forwarding events.
 - `src/events.ts` — local replay for one listen event.
 - `src/listen-session.ts` — create/disable finite production listen sessions.
@@ -88,7 +101,10 @@ The official `npx tyxter-cli` compatibility package runs the same CLI.
 
 For Docker, follow the workflow below.
 
-Assume the user already has a sandbox API key (`tx_sandbox_...`). Do not ask
+On the user's own computer, `npx @tyxter/cli login --sandbox` replaces the key: run it, follow
+`next_step` in the JSON it prints, and leave `TYXTER_API_KEY` unset.
+
+For Docker, assume the user already has a sandbox API key (`tx_sandbox_...`). Do not ask
 them to register a dashboard webhook for local sandbox testing — that is what
 this listener replaces.
 
@@ -208,6 +224,13 @@ Rebuild the container (`docker compose build`) if you changed anything under
   `doctor`, `tour`, `simulate inbound`, `events resend`). The only live-key
   exception is `listen prod`; it must stay finite and must clean up the
   production listen session on exit.
+- Refuse a sign-in for the wrong environment like a wrong key. Its access token names it:
+  `tyxter_at_live_` or `tyxter_at_sandbox_`.
+- Tokens, codes, `state` and the PKCE verifier never go into argv, output, errors or the JSON of
+  a login. The exceptions are `auth token` and the single-use `--code`.
+- Print a command of this CLI only through `printedCommand`, with the target it is about. One
+  written by hand can act on another sign-in and end it.
+- Save a sign-in before the browser is told that it worked, and end the one it replaced after.
 - Treat `status` output and `.env` as sensitive — they contain the local
   signing secret and the sandbox API key. Never paste either into issues,
   PRs, commit messages, or logs you share with the user verbatim. Redact

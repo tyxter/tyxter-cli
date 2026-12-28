@@ -9,6 +9,8 @@ export interface DoctorOptions {
   readonly forwardTo: string;
   readonly signingSecret?: string;
   readonly stateDir: string;
+  /** The stored sign-in behind `fetchFn`, when it is not the key that is tested. */
+  readonly profile?: string;
   readonly fetchFn?: FetchLike;
   readonly requestTimeoutMs?: number;
   readonly now?: () => Date;
@@ -70,7 +72,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     checks.push({
       name: 'api',
       ok: true,
-      message: `${endpointUrl(options.apiUrl, '/v1/webhook-events/listen')} accepted the API key.`,
+      message: `${endpointUrl(options.apiUrl, '/v1/webhook-events/listen')} accepted the ${options.profile === undefined ? 'API key' : 'sign-in'}.`,
     });
   } catch (error) {
     checks.push({

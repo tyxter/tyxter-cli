@@ -8,6 +8,24 @@ section of this file.
 
 ## [Unreleased]
 
+### Added
+
+- `tyxter login` signs in on your computer without an API key. It opens the browser, a person
+  approves, and every command that needs a key then works without one. `--sandbox` signs in to
+  sandbox, `--no-browser` takes a code from any browser, and without a terminal or with `--json`
+  it prints what an agent needs to finish the login. It needs a Tyxter API with these sign-ins;
+  one without them refuses the request, and the terminal says so.
+- `tyxter logout`, `tyxter auth status` and `tyxter auth token`.
+- `--profile` and `--config-dir` on every command that uses a sign-in, `--app-url` on `login`, and
+  the variables `TYXTER_PROFILE`, `TYXTER_CONFIG_DIR` and `TYXTER_APP_URL`.
+
+### Changed
+
+- An API key is no longer required when there is a sign-in. A key is still used first. Without
+  either, the error names the login command to run.
+- The replay command of a failed forward starts with `npx @tyxter/cli` instead of `tyxter`, so it
+  also runs without a global install.
+
 ## [0.1.5] - 2026-12-21
 
 ### Changed
