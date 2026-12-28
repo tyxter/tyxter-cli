@@ -94,7 +94,8 @@ The Tyxter JavaScript SDK owns the file with the sign-ins and renews their token
 | `--config-dir`, `TYXTER_CONFIG_DIR` | Directory of the stored sign-ins. |
 
 Every command that uses a sign-in takes these flags, and a flag wins over its variable. The
-commands that the CLI prints carry the flags they need, so they work from any shell. `--profile`
+commands that the CLI prints carry the flags they need. They work from any shell that does not set
+`TYXTER_PROFILE` itself. `--profile`
 with an API key is refused, because the key would be used.
 
 For a request from another program, `auth token` prints a valid access token and nothing else:
@@ -304,7 +305,7 @@ batch, so an interrupted event may be replayed when the listener restarts.
 
 A failed forward (a non-2xx answer, the 30-second deadline, or a refused
 connection) does not stop the listener. The CLI reports it on stderr with the
-event id, the event type, the failure and the `tyxter events resend` command
+event id, the event type, the failure and the `npx @tyxter/cli events resend` command
 that replays it, then forwards the next events. The cursor still advances past
 that page, so the listener does not retry the failed event; replay it once your
 handler is fixed. With `--json`, the report is a
