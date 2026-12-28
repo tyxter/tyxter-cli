@@ -2,6 +2,7 @@ import {
   readSignIn,
   signInFilePath,
   type TyxterSignIn,
+  type TyxterSignInCredential,
   TyxterSignInError,
   TyxterSignInSession,
 } from 'tyxter/sign-in';
@@ -179,7 +180,7 @@ export function signInAccess(stored: StoredSignIn): ApiAccess {
 
 /** The valid access token of a sign-in, renewed when it is about to end. */
 export async function accessToken(stored: StoredSignIn): Promise<string> {
-  return createTokenSource(stored)();
+  return (await createTokenSource(stored)()).accessToken;
 }
 
 /**
@@ -192,25 +193,27 @@ function signInFetch(stored: StoredSignIn): FetchLike {
     const headers = new Headers(init?.headers);
     if (!headers.has('authorization')) return fetch(input, init);
     const sent = await token();
-    headers.set('authorization', `Bearer ${sent}`);
+    headers.set('authorization', `Bearer ${sent.accessToken}`);
     const response = await fetch(input, { ...init, headers });
     if (response.status !== 401) return response;
     if (apiErrorCode(await response.clone().text()) !== 'sign_in_token_invalid') return response;
     await response.body?.cancel();
     // The API refuses a token before it reads the request, so a second send
     // cannot repeat a write.
-    headers.set('authorization', `Bearer ${await token(sent)}`);
+    headers.set('authorization', `Bearer ${(await token(sent)).accessToken}`);
     return fetch(input, { ...init, headers });
   };
 }
 
-function createTokenSource(stored: StoredSignIn): (refused?: string) => Promise<string> {
+function createTokenSource(
+  stored: StoredSignIn,
+): (refused?: TyxterSignInCredential) => Promise<TyxterSignInCredential> {
   const { target, owner } = stored;
   const session = new TyxterSignInSession({ profile: target.profile });
   return async (refused) => {
-    let token: string;
+    let credential: TyxterSignInCredential;
     try {
-      token = (await session.credential(refused)).accessToken;
+      credential = await session.credential(refused);
     } catch (error) {
       if (!(error instanceof TyxterSignInError)) throw error;
       if (error.code !== 'sign_in_ended' && error.code !== 'credentials_missing') throw error;
@@ -229,7 +232,7 @@ function createTokenSource(stored: StoredSignIn): (refused?: string) => Promise<
         'The sign-in on this computer was replaced by one for another project. Run the command again.',
       );
     }
-    return token;
+    return credential;
   };
 }
 
