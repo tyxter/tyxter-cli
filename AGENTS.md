@@ -64,7 +64,8 @@ cursor moves past the page. `listen --once` exits 1 when a forward failed.
 - `src/login-callback.ts` — the 127.0.0.1 server that takes the browser's one answer.
 - `src/login-file.ts` — the 0600 file one JSON login shares between its processes.
 - `src/oauth.ts` — approval request, code exchange and revocation.
-- `src/browser.ts` / `src/command.ts` — opens a link without a shell; the command to run again.
+- `src/command.ts` — writes every command the CLI prints, with the flags its target needs.
+- `src/browser.ts` — opens a link without a shell.
 - `src/auth.ts` — `auth status`, `auth token` and `logout`.
 - `src/checkpoint.ts` — advances the listen cursor without forwarding events.
 - `src/events.ts` — local replay for one listen event.
@@ -227,6 +228,8 @@ Rebuild the container (`docker compose build`) if you changed anything under
   `tyxter_at_live_` or `tyxter_at_sandbox_`.
 - Tokens, codes, `state` and the PKCE verifier never go into argv, output, errors or the JSON of
   a login. The exceptions are `auth token` and the single-use `--code`.
+- Print a command of this CLI only through `printedCommand`, with the target it is about. One
+  written by hand can act on another sign-in and end it.
 - Save a sign-in before the browser is told that it worked, and end the one it replaced after.
 - Treat `status` output and `.env` as sensitive — they contain the local
   signing secret and the sandbox API key. Never paste either into issues,

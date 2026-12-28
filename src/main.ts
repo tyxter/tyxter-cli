@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
-import { DEFAULT_API_URL, parseCli, helpText } from './args.js';
+import { parseCli, helpText } from './args.js';
 import { formatAuthStatus, logout, printableToken, readAuthStatus } from './auth.js';
 import { checkpointListenCursor } from './checkpoint.js';
-import { shellWord } from './command.js';
+import { CLI_VERSION, EXAMPLE_FORWARD_URL, printedCommand } from './command.js';
 import { type ApiAccess, credentialName, resolveAccess } from './credentials.js';
 import { runDoctor } from './doctor.js';
 import { resendListenEvent } from './events.js';
@@ -26,11 +26,10 @@ import { runTour } from './tour.js';
 async function main(): Promise<void> {
   try {
     const command = parseCli(process.argv.slice(2), process.env);
+    // The SDK finds its file through this variable only.
+    if (command.configDir) process.env.TYXTER_CONFIG_DIR = resolve(command.configDir);
     if (command.kind === 'version') {
-      const metadata = JSON.parse(
-        readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
-      ) as { version: string };
-      console.log(metadata.version);
+      console.log(CLI_VERSION);
       return;
     }
     if (command.kind === 'help') {
@@ -45,8 +44,8 @@ async function main(): Promise<void> {
     if (command.kind === 'login-complete') return await completeLogin(command.options);
 
     if (command.kind === 'logout') {
-      const { environment } = command;
-      const result = await logout(environment);
+      const { environment } = command.options;
+      const result = await logout(command.options);
       if (!result.signedIn) {
         console.log(`There is no ${environment} sign-in on this computer.`);
         return;
@@ -69,7 +68,7 @@ async function main(): Promise<void> {
     }
 
     if (command.kind === 'auth-token') {
-      console.log(await printableToken(command.environment));
+      console.log(await printableToken(command.options));
       return;
     }
 
@@ -259,7 +258,7 @@ async function main(): Promise<void> {
         fromNow,
         ...commandOptions
       } = command.options;
-      const access = await sandboxAccess(commandOptions, 'tyxter listen');
+      const access = await sandboxAccess(commandOptions, 'listen');
       const listenOptions = { ...commandOptions, ...access };
       const listenerState = await resolveListenerState({
         stateDir,
@@ -335,12 +334,12 @@ async function main(): Promise<void> {
         },
         onProductionEvents: () => printProductionEvents(listenOptions, json),
         onForwardFailure: (failure) => {
-          printForwardFailure(failure, json, resendCommand({
-            eventId: failure.eventId,
-            forwardTo: listenOptions.forwardTo,
-            apiUrl: listenOptions.apiUrl,
-            stateDir,
-          }));
+          printForwardFailure(failure, json, printedCommand('events resend', access, [
+            failure.eventId,
+            '--forward-to',
+            listenOptions.forwardTo,
+            ...(stateDir === DEFAULT_STATE_DIR ? [] : ['--state-dir', stateDir]),
+          ]));
         },
         onBatch: async ({ delivered, failed, eventIds, cursor, hasMore }) => {
           await writeListenerState(stateDir, {
@@ -378,7 +377,7 @@ async function main(): Promise<void> {
     if (command.kind === 'checkpoint') {
       const { stateDir, json, signingSecret: explicitSigningSecret, ...checkpointOptions } =
         command.options;
-      const access = await sandboxAccess(checkpointOptions, 'tyxter checkpoint');
+      const access = await sandboxAccess(checkpointOptions, 'checkpoint');
       const listenerState = await resolveListenerState({
         stateDir,
         signingSecret: explicitSigningSecret,
@@ -408,7 +407,7 @@ async function main(): Promise<void> {
     }
 
     if (command.kind === 'doctor') {
-      const access = await sandboxAccess(command.options, 'tyxter doctor');
+      const access = await sandboxAccess(command.options, 'doctor');
       const result = await runDoctor({ ...command.options, ...access });
       printJson(result, command.options.json);
       process.exitCode = result.ok ? 0 : 1;
@@ -423,7 +422,7 @@ async function main(): Promise<void> {
     if (command.kind === 'events-resend') {
       const { stateDir, json, signingSecret: explicitSigningSecret, ...resendOptions } =
         command.options;
-      const access = await sandboxAccess(resendOptions, 'tyxter events resend');
+      const access = await sandboxAccess(resendOptions, 'events resend');
       const listenerState = await resolveListenerState({
         stateDir,
         signingSecret: explicitSigningSecret,
@@ -462,7 +461,7 @@ async function main(): Promise<void> {
     }
 
     if (command.kind === 'tour') {
-      const access = await sandboxAccess(command.options, 'tyxter tour');
+      const access = await sandboxAccess(command.options, 'tour');
       const state = await resolveListenerState({
         stateDir: command.options.stateDir,
         signingSecret: command.options.signingSecret,
@@ -493,7 +492,7 @@ async function main(): Promise<void> {
       return;
     }
 
-    const access = await sandboxAccess(command.options, 'tyxter simulate inbound');
+    const access = await sandboxAccess(command.options, 'simulate inbound');
     const result = await simulateInboundMessage({ ...command.options, ...access });
     printJson(result, command.options.json);
   } catch (error) {
@@ -517,10 +516,11 @@ function compactJson(value: unknown): string {
 
 function assertProduction(access: ApiAccess): void {
   if (access.environment === 'production') return;
+  const listen = printedCommand('listen', access, ['--forward-to', EXAMPLE_FORWARD_URL]);
   throw new Error(
     access.profile === undefined
-      ? 'tyxter listen prod requires a production API key (tx_live_...). Use tyxter listen for sandbox keys.'
-      : `tyxter listen prod requires a production sign-in, and TYXTER_PROFILE selects "${access.profile}", which holds a sandbox one. Unset TYXTER_PROFILE, or use tyxter listen.`,
+      ? `listen prod requires a production API key (tx_live_...). For a sandbox key, run \`${listen}\``
+      : `listen prod requires a production sign-in, and profile "${access.profile}" holds a sandbox one. Choose another profile, or run \`${listen}\``,
   );
 }
 
@@ -530,10 +530,11 @@ async function sandboxAccess(
 ): Promise<ApiAccess> {
   const access = await resolveAccess(options, 'sandbox');
   if (access.environment === 'sandbox') return access;
+  const listen = printedCommand('listen prod', access, ['--forward-to', EXAMPLE_FORWARD_URL]);
   throw new Error(
     access.profile === undefined
-      ? `${commandName} only supports sandbox API keys. Use tyxter listen prod for a short-lived production listen session.`
-      : `${commandName} only supports a sandbox sign-in, and TYXTER_PROFILE selects "${access.profile}", which holds a production one. Unset TYXTER_PROFILE, or use tyxter listen prod for a short-lived production listen session.`,
+      ? `${commandName} only supports sandbox API keys. For a short-lived production listen session, run \`${listen}\``
+      : `${commandName} only supports a sandbox sign-in, and profile "${access.profile}" holds a production one. Choose another profile, or for a short-lived production listen session run \`${listen}\``,
   );
 }
 
@@ -613,18 +614,6 @@ const FORWARD_FAILURE_LABELS: Record<Exclude<ForwardFailure['kind'], 'http_statu
   connection_refused: 'connection refused',
   request_failed: 'request failed',
 };
-
-function resendCommand(input: {
-  eventId: string;
-  forwardTo: string;
-  apiUrl: string;
-  stateDir: string;
-}): string {
-  const args = ['tyxter', 'events', 'resend', input.eventId, '--forward-to', input.forwardTo];
-  if (input.apiUrl !== DEFAULT_API_URL) args.push('--api-url', input.apiUrl);
-  if (input.stateDir !== DEFAULT_STATE_DIR) args.push('--state-dir', input.stateDir);
-  return args.map((word) => shellWord(word)).join(' ');
-}
 
 function formatWebhookEvent(event: WebhookEventLog): string {
   const attempt = event.attempts[event.attempts.length - 1];

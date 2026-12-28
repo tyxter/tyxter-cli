@@ -90,8 +90,12 @@ The Tyxter JavaScript SDK owns the file with the sign-ins and renews their token
 | Setting | Effect |
 | --- | --- |
 | `--api-url`, `TYXTER_API_URL` | The API to sign in to. Later commands use the API of the sign-in, and refuse to send it to another one. |
-| `TYXTER_PROFILE` | Names the stored sign-in to use, for both environments. Default: `default` for production, `sandbox` for sandbox. |
-| `TYXTER_CONFIG_DIR` | Directory of the stored sign-ins. |
+| `--profile`, `TYXTER_PROFILE` | Names the stored sign-in, for both environments. Default: `default` for production, `sandbox` for sandbox. |
+| `--config-dir`, `TYXTER_CONFIG_DIR` | Directory of the stored sign-ins. |
+
+Every command that uses a sign-in takes these flags, and a flag wins over its variable. The
+commands that the CLI prints carry the flags they need, so they work from any shell. `--profile`
+with an API key is refused, because the key would be used.
 
 For a request from another program, `auth token` prints a valid access token and nothing else:
 
@@ -125,8 +129,7 @@ process it leaves behind waits for the browser:
 
 `complete_command` waits until the person decided. It exits 0 when this computer is signed in,
 or 1 with the reason on stderr, and works also when the approval came first. With
-`waiting_for_code`, put the code of the page in place of `CODE` in that command. The login keeps
-its `TYXTER_PROFILE` and directory, whatever shell finishes it.
+`waiting_for_code`, put the code of the page in place of `CODE` in that command.
 
 ## Sandbox Keys From January 19, 2027
 

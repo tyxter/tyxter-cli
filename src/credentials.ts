@@ -6,8 +6,8 @@ import {
   TyxterSignInSession,
 } from 'tyxter/sign-in';
 
-import { DEFAULT_API_URL } from './args.js';
-import { cliCommand } from './command.js';
+import { DEFAULT_API_URL, DEFAULT_APP_URL } from './args.js';
+import { type CommandTarget, defaultProfile, printedCommand } from './command.js';
 import { endpointUrl, type FetchLike, readFailure } from './http.js';
 import {
   type Account,
@@ -16,28 +16,32 @@ import {
   type EnvironmentKind,
   type SignInOwner,
   SignInOwnerSchema,
+  StoredAppSchema,
 } from './schemas.js';
 
 /** What a command needs to call the API, from a key or from a sign-in. */
-export interface ApiAccess {
-  readonly apiUrl: string;
+export interface ApiAccess extends CommandTarget {
   /** With a sign-in only a marker: `fetchFn` puts in the token of the moment. */
   readonly apiKey: string;
-  readonly environment: EnvironmentKind;
   readonly fetchFn: FetchLike;
-  /** The stored sign-in in use; absent with a key. */
-  readonly profile?: string;
 }
 
 export interface CredentialOptions {
   readonly apiKey?: string;
   /** Absent when the caller named no API. */
   readonly apiUrl?: string;
+  /** The `--profile` flag, which wins over TYXTER_PROFILE. */
+  readonly signInProfile?: string;
+}
+
+/** A place for one sign-in, whether or not there is one yet. */
+export interface SignInTarget extends CommandTarget {
+  readonly profile: string;
+  readonly appUrl: string;
 }
 
 export interface StoredSignIn {
-  readonly profile: string;
-  readonly environment: EnvironmentKind;
+  readonly target: SignInTarget;
   readonly signIn: TyxterSignIn;
   /** Absent when something other than this CLI stored the sign-in. */
   readonly owner?: SignInOwner;
@@ -45,9 +49,9 @@ export interface StoredSignIn {
 
 /** The server no longer renews this sign-in, so a person has to log in again. */
 export class SignInEndedError extends Error {
-  constructor(environment: EnvironmentKind) {
+  constructor(target: SignInTarget) {
     super(
-      `The ${environment} sign-in on this computer has ended. Run \`${loginCommand(environment)}\` and try again.`,
+      `The ${target.environment} sign-in on this computer has ended. Run \`${printedCommand('login', target)}\` and try again.`,
     );
     this.name = 'SignInEndedError';
   }
@@ -58,12 +62,20 @@ export function credentialName(access: { readonly profile?: string }): 'key' | '
   return access.profile === undefined ? 'key' : 'sign-in';
 }
 
-export function profileFor(environment: EnvironmentKind): string {
-  return process.env.TYXTER_PROFILE || (environment === 'sandbox' ? 'sandbox' : 'default');
-}
-
-export function loginCommand(environment: EnvironmentKind): string {
-  return cliCommand(['login', ...(environment === 'sandbox' ? ['--sandbox'] : [])]);
+/** Resolves flags, then variables, then defaults, once for everything that follows. */
+export function signInTarget(
+  environment: EnvironmentKind,
+  chosen: Pick<CredentialOptions, 'apiUrl' | 'signInProfile'> & { readonly appUrl?: string } = {},
+): SignInTarget {
+  const { TYXTER_PROFILE, TYXTER_API_URL, TYXTER_APP_URL } = process.env;
+  const origin = (address: string) =>
+    URL.canParse(address) ? new URL(address).origin : address;
+  return {
+    environment,
+    profile: chosen.signInProfile || TYXTER_PROFILE || defaultProfile(environment),
+    apiUrl: origin(chosen.apiUrl || TYXTER_API_URL || DEFAULT_API_URL),
+    appUrl: origin(chosen.appUrl || TYXTER_APP_URL || DEFAULT_APP_URL),
+  };
 }
 
 /** Of a key, or of an access token that `auth token` printed and was passed as one. */
@@ -80,21 +92,21 @@ export function tokenEnvironment(accessToken: string): EnvironmentKind | null {
 }
 
 /** Any sign-in the SDK can read, also one this CLI cannot use. */
-export async function readProfile(profile: string): Promise<TyxterSignIn | null> {
+export async function readProfile(target: SignInTarget): Promise<TyxterSignIn | null> {
   try {
-    return await readSignIn(profile);
+    return await readSignIn(target.profile);
   } catch (error) {
     if (!isDamaged(error)) throw error;
     throw new Error(
-      `The sign-ins stored in ${signInFilePath()} are damaged. Log in again with \`${loginCommand('production')}\`, or with --sandbox for sandbox.`,
+      `The sign-ins stored in ${signInFilePath()} are damaged. Run \`${printedCommand('login', target)}\` to start over.`,
     );
   }
 }
 
 /** The sign-in that a login replaces. A damaged file holds none, and the SDK writes it anew. */
-export async function readReplaced(profile: string): Promise<TyxterSignIn | null> {
+export async function readReplaced(target: SignInTarget): Promise<TyxterSignIn | null> {
   try {
-    return await readSignIn(profile);
+    return await readSignIn(target.profile);
   } catch (error) {
     if (!isDamaged(error)) throw error;
     return null;
@@ -106,16 +118,26 @@ function isDamaged(error: unknown): boolean {
   return error instanceof TyxterSignInError && error.code !== 'credentials_from_newer_version';
 }
 
-export async function readStoredSignIn(profile: string): Promise<StoredSignIn | null> {
-  const signIn = await readProfile(profile);
+/** The sign-in at a target, which then names the environment and addresses it really has. */
+export async function readStoredSignIn(target: SignInTarget): Promise<StoredSignIn | null> {
+  const signIn = await readProfile(target);
   if (!signIn) return null;
   const environment = tokenEnvironment(signIn.access_token);
   if (!environment) {
     throw new Error(
-      `This CLI cannot use the sign-in stored in profile "${profile}". Update the CLI, or log in again.`,
+      `This CLI cannot use the sign-in stored in profile "${target.profile}". Update the CLI, or run \`${printedCommand('login', target)}\`.`,
     );
   }
-  return { profile, environment, signIn, owner: SignInOwnerSchema.safeParse(signIn).data };
+  return {
+    target: {
+      environment,
+      profile: target.profile,
+      apiUrl: signIn.api_url,
+      appUrl: StoredAppSchema.safeParse(signIn).data?.app_url ?? target.appUrl,
+    },
+    signIn,
+    owner: SignInOwnerSchema.safeParse(signIn).data,
+  };
 }
 
 /** A key wins over a sign-in. Commands that need a production key name `production`. */
@@ -131,11 +153,17 @@ export async function resolveAccess(
       fetchFn: fetch,
     };
   }
-  const stored = await readStoredSignIn(profileFor(needed));
-  if (!stored) throw new Error(missingMessage(needed));
+  const target = signInTarget(needed, options);
+  const stored = await readStoredSignIn(target);
+  const login = printedCommand('login', target);
+  if (!stored) {
+    throw new Error(
+      `No ${needed} credentials. Run \`${login}\`, or pass --api-key or set TYXTER_API_KEY.`,
+    );
+  }
   if (!isForApi(stored.signIn, options.apiUrl)) {
     throw new Error(
-      `The ${needed} sign-in on this computer is for ${stored.signIn.api_url} and is never sent to ${options.apiUrl}. Log in to that API with \`${loginCommand(needed)} --api-url ${options.apiUrl}\``,
+      `The ${needed} sign-in on this computer is for ${stored.signIn.api_url} and is never sent to ${options.apiUrl}. Log in to that API with \`${login}\``,
     );
   }
   return signInAccess(stored);
@@ -146,13 +174,7 @@ export function isForApi(signIn: TyxterSignIn, apiUrl: string | undefined): bool
 }
 
 export function signInAccess(stored: StoredSignIn): ApiAccess {
-  return {
-    apiUrl: stored.signIn.api_url,
-    apiKey: 'sign-in',
-    environment: stored.environment,
-    fetchFn: signInFetch(stored),
-    profile: stored.profile,
-  };
+  return { ...stored.target, apiKey: 'sign-in', fetchFn: signInFetch(stored) };
 }
 
 /** The valid access token of a sign-in, renewed when it is about to end. */
@@ -183,8 +205,8 @@ function signInFetch(stored: StoredSignIn): FetchLike {
 }
 
 function createTokenSource(stored: StoredSignIn): (refused?: string) => Promise<string> {
-  const { profile, environment, owner } = stored;
-  const session = new TyxterSignInSession({ profile });
+  const { target, owner } = stored;
+  const session = new TyxterSignInSession({ profile: target.profile });
   return async (refused) => {
     let token: string;
     try {
@@ -192,16 +214,16 @@ function createTokenSource(stored: StoredSignIn): (refused?: string) => Promise<
     } catch (error) {
       if (!(error instanceof TyxterSignInError)) throw error;
       if (error.code !== 'sign_in_ended' && error.code !== 'credentials_missing') throw error;
-      throw new SignInEndedError(environment);
+      throw new SignInEndedError(target);
     }
     // Another login can replace the sign-in while a command runs. Going on
     // would mix two projects, or hand production events to a sandbox command.
-    const current = await readStoredSignIn(profile);
+    const now = await readStoredSignIn(target);
     if (
-      current &&
-      (current.environment !== environment ||
-        current.signIn.api_url !== stored.signIn.api_url ||
-        current.owner?.environment.id !== owner?.environment.id)
+      now &&
+      (now.target.environment !== target.environment ||
+        now.target.apiUrl !== target.apiUrl ||
+        now.owner?.environment.id !== owner?.environment.id)
     ) {
       throw new Error(
         'The sign-in on this computer was replaced by one for another project. Run the command again.',
@@ -209,10 +231,6 @@ function createTokenSource(stored: StoredSignIn): (refused?: string) => Promise<
     }
     return token;
   };
-}
-
-function missingMessage(needed: EnvironmentKind): string {
-  return `No ${needed} credentials. Run \`${loginCommand(needed)}\`, or pass --api-key or set TYXTER_API_KEY.`;
 }
 
 export async function readAccount(

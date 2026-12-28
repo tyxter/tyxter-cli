@@ -152,6 +152,9 @@ export const SignInOwnerSchema = AccountSchema.omit({ api_key: true });
 
 export type SignInOwner = z.infer<typeof SignInOwnerSchema>;
 
+/** The dashboard a stored sign-in was approved on, to name it when a new login is needed. */
+export const StoredAppSchema = z.object({ app_url: z.url() });
+
 export const OAuthTokensSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().min(1),
@@ -167,8 +170,10 @@ export const OAuthErrorSchema = z.object({
 
 const LoginFileBaseSchema = z.object({
   environment: EnvironmentKindSchema,
-  /** Where the sign-in is stored, whatever TYXTER_PROFILE is where the login is finished. */
+  /** Fixed when the login starts: the shell that finishes it can have other variables. */
   profile: z.string(),
+  api_url: z.url(),
+  app_url: z.url(),
   expires_at: z.iso.datetime(),
 });
 
@@ -183,8 +188,6 @@ export const LoginFileSchema = z.discriminatedUnion('status', [
   /** Nothing waits: `--code` brings the answer. */
   LoginFileBaseSchema.extend({
     status: z.literal('waiting_for_code'),
-    api_url: z.url(),
-    redirect_uri: z.url(),
     verifier: z.string(),
   }),
   LoginFileBaseSchema.extend({

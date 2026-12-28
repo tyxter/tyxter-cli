@@ -12,7 +12,7 @@ import {
 const PAGE_LIMIT = 100;
 
 export const TAIL_ENVIRONMENT_CHANGED_MESSAGE =
-  'This sandbox key now reads your production environment, so this tail stopped. Run tyxter logs tail again to follow production events.';
+  'This sandbox key now reads your production environment, so this tail stopped. Run it again to follow production events.';
 
 export interface WebhookEventListOptions {
   readonly apiUrl: string;

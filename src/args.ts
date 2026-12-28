@@ -32,9 +32,13 @@ export type CliCommand =
   | { kind: 'login'; options: LoginOptions }
   | { kind: 'login-background'; options: LoginOptions; id: string }
   | { kind: 'login-complete'; options: CompleteLoginOptions }
-  | { kind: 'logout'; environment: EnvironmentKind }
+  | { kind: 'logout'; options: SignInChoice }
   | { kind: 'auth-status'; options: AuthStatusOptions & { json: boolean } }
-  | { kind: 'auth-token'; environment: EnvironmentKind };
+  | { kind: 'auth-token'; options: SignInChoice };
+
+export interface SignInChoice extends Pick<CredentialOptions, 'signInProfile'> {
+  readonly environment: EnvironmentKind;
+}
 
 /**
  * A command's options with the credential still open: no key means the stored
@@ -104,8 +108,18 @@ interface ParsedArgs {
   readonly options: Record<string, string | boolean>;
 }
 
-export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCommand {
+/** `configDir` applies to every sign-in the command reads or writes. */
+export function parseCli(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+): CliCommand & { readonly configDir?: string } {
   const parsed = parseArgs(argv);
+  const command = parseCommand(parsed, env);
+  const configDir = parsed.options['config-dir'];
+  return configDir === undefined ? command : { ...command, configDir: String(configDir) };
+}
+
+function parseCommand(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CliCommand {
   const [command = 'listen', subcommand] = parsed.positionals;
   if (
     command === 'help' ||
@@ -344,16 +358,17 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
 
   if (command === 'login') return loginOptions(parsed, env);
 
-  if (command === 'logout') return { kind: 'logout', environment: environmentOption(parsed) };
+  if (command === 'logout') return { kind: 'logout', options: signInChoice(parsed) };
 
   if (command === 'auth' && subcommand === 'status') {
-    const { apiKey, apiUrl } = credentialOptions(parsed, env);
+    const options = credentialOptions(parsed, env);
     return {
       kind: 'auth-status',
       options: {
-        apiUrl,
-        ...(apiKey
-          ? { apiKey, keySource: parsed.options['api-key'] ? '--api-key' : 'TYXTER_API_KEY' }
+        ...options,
+        appUrl: originOption(parsed, env, 'app-url', 'TYXTER_APP_URL'),
+        ...(options.apiKey
+          ? { keySource: parsed.options['api-key'] ? '--api-key' : 'TYXTER_API_KEY' }
           : {}),
         json: booleanOption(parsed, 'json'),
       },
@@ -361,7 +376,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
   }
 
   if (command === 'auth' && subcommand === 'token') {
-    return { kind: 'auth-token', environment: environmentOption(parsed) };
+    return { kind: 'auth-token', options: signInChoice(parsed) };
   }
 
   throw new Error(`Unknown command: ${parsed.positionals.join(' ')}`);
@@ -369,18 +384,16 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
 
 function loginOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CliCommand {
   const json = booleanOption(parsed, 'json');
-  const { complete, code, background, 'config-dir': configDir } = parsed.options;
+  const { complete, code, background } = parsed.options;
   for (const [flag, id] of Object.entries({ complete, background })) {
     if (id !== undefined && !isLoginId(String(id))) {
-      throw new Error(`--${flag} must be the id that tyxter login --json printed.`);
+      throw new Error(`--${flag} must be the id that login --json printed.`);
     }
   }
   if (complete === undefined) {
-    for (const flag of ['code', 'config-dir']) {
-      if (parsed.options[flag] !== undefined) throw new Error(`--${flag} needs --complete <id>.`);
-    }
+    if (code !== undefined) throw new Error('--code needs --complete <id>.');
     const options: LoginOptions = {
-      environment: environmentOption(parsed),
+      ...signInChoice(parsed),
       apiUrl: originOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
       appUrl: originOption(parsed, env, 'app-url', 'TYXTER_APP_URL') ?? DEFAULT_APP_URL,
       noBrowser: booleanOption(parsed, 'no-browser'),
@@ -391,7 +404,7 @@ function loginOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CliCommand {
       : { kind: 'login-background', options, id: String(background) };
   }
   // The login it finishes already has these.
-  for (const flag of ['sandbox', 'no-browser', 'api-url', 'app-url', 'background']) {
+  for (const flag of ['sandbox', 'no-browser', 'profile', 'api-url', 'app-url', 'background']) {
     if (parsed.options[flag] !== undefined) {
       throw new Error(`--${flag} cannot be used with --complete.`);
     }
@@ -401,7 +414,6 @@ function loginOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CliCommand {
     options: {
       id: String(complete),
       code: code === undefined ? undefined : String(code),
-      configDir: configDir === undefined ? undefined : String(configDir),
       json,
     },
   };
@@ -413,7 +425,7 @@ export function helpText(): string {
     '',
     'Usage:',
     '  tyxter --version',
-    '  tyxter login [--sandbox] [--no-browser] [--json]',
+    '  tyxter login [--sandbox] [--no-browser] [--profile <name>] [--json]',
     '  tyxter login --complete <id> [--code <code>]',
     '  tyxter logout [--sandbox]',
     '  tyxter auth status [--json]',
@@ -444,6 +456,8 @@ export function helpText(): string {
     '  --sandbox           Sign in to sandbox instead of production',
     '  --no-browser        Approve in any browser and paste the code it shows',
     '  --app-url <url>     Dashboard address for --no-browser',
+    '  --profile <name>    Stored sign-in to use or to log in to',
+    '  --config-dir <path> Directory of the stored sign-ins',
     '  --state-dir <path>  Shared local signing state (also used by tour)',
     '  --json              JSON output (JSON Lines for streaming commands)',
     '  --help, -h          Show help',
@@ -453,8 +467,8 @@ export function helpText(): string {
     `  TYXTER_API_URL=${DEFAULT_API_URL}`,
     '  TYXTER_API_KEY=tx_sandbox_...',
     `  TYXTER_APP_URL=${DEFAULT_APP_URL}`,
-    '  TYXTER_PROFILE=<name>            Stored sign-in to use, for both environments',
-    '  TYXTER_CONFIG_DIR=<path>         Directory of the stored sign-ins',
+    '  TYXTER_PROFILE=<name>            Same as --profile, which wins',
+    '  TYXTER_CONFIG_DIR=<path>         Same as --config-dir, which wins',
     '  TYXTER_WEBHOOK_FORWARD_URL=http://host.docker.internal:4242/webhooks/tyxter',
     '  TYXTER_WEBHOOK_SECRET=whsec_listen_...',
     '  TYXTER_WEBHOOK_EVENTS=message.received,message.delivered',
@@ -469,12 +483,14 @@ export function helpText(): string {
 const BOOLEAN_FLAGS = new Set([
   'help', 'h', 'version', 'once', 'from-now', 'json', 'print-secret', 'sandbox', 'no-browser',
 ]);
-const COMMON_FLAGS = ['api-url', 'api-key', 'json'];
+const SIGN_IN_FLAGS = ['profile', 'config-dir'];
+const COMMON_FLAGS = ['api-url', 'api-key', 'json', ...SIGN_IN_FLAGS];
 const STATE_FLAGS = ['secret', 'state-dir'];
 const FILTER_FLAGS = ['event-type', 'events'];
 const TIMING_FLAGS = ['poll-interval-ms', 'max-poll-interval-ms', 'wait-ms', 'limit'];
 const SIMULATE_FLAGS = ['from', 'to', 'body', 'channel', 'trace-id', 'idempotency-key'];
-const COMMAND_FLAGS: Record<string, readonly string[]> = {
+/** The flags each command accepts, also for the commands that `command.ts` writes. */
+export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   listen: [
     ...COMMON_FLAGS, ...STATE_FLAGS, ...FILTER_FLAGS, ...TIMING_FLAGS,
     'forward-to', 'cursor', 'once', 'from-now', 'print-secret',
@@ -493,14 +509,15 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ],
   doctor: [...COMMON_FLAGS, ...STATE_FLAGS, 'forward-to'],
   status: [...STATE_FLAGS, 'json', 'print-secret'],
-  // `background` is for the process login leaves behind, `config-dir` for its complete_command.
+  // `background` is what login passes to the process it leaves behind.
   login: [
-    'sandbox', 'no-browser', 'json', 'api-url', 'app-url', 'complete', 'code', 'background',
-    'config-dir',
+    ...SIGN_IN_FLAGS, 'sandbox', 'no-browser', 'json', 'api-url', 'app-url', 'complete', 'code',
+    'background',
   ],
-  logout: ['sandbox'],
-  'auth status': COMMON_FLAGS,
-  'auth token': ['sandbox'],
+  logout: [...SIGN_IN_FLAGS, 'sandbox'],
+  // `app-url` is for the login it suggests.
+  'auth status': [...COMMON_FLAGS, 'app-url'],
+  'auth token': [...SIGN_IN_FLAGS, 'sandbox'],
 };
 const KNOWN_FLAGS = new Set([...BOOLEAN_FLAGS, ...Object.values(COMMAND_FLAGS).flat()]);
 const BOOLEAN_VALUES = ['1', '0', 'true', 'false', 'yes', 'no', 'on', 'off'];
@@ -572,11 +589,23 @@ function validateCommand(parsed: ParsedArgs): void {
 function credentialOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CredentialOptions {
   const apiUrl = stringOption(parsed, env, 'api-url', 'TYXTER_API_URL');
   const apiKey = stringOption(parsed, env, 'api-key', 'TYXTER_API_KEY');
-  return apiKey ? { apiKey, apiUrl: apiUrl ?? DEFAULT_API_URL } : { apiUrl };
+  const { signInProfile } = signInChoice(parsed);
+  if (!apiKey) return { apiUrl, signInProfile };
+  // Only `auth status` shows both. Another command would leave the profile unused.
+  if (signInProfile && parsed.positionals[0] !== 'auth') {
+    throw new Error(
+      '--profile names a stored sign-in, and an API key is used before one. Remove --profile, or the key (--api-key or TYXTER_API_KEY).',
+    );
+  }
+  return { apiKey, apiUrl: apiUrl ?? DEFAULT_API_URL, signInProfile };
 }
 
-function environmentOption(parsed: ParsedArgs): EnvironmentKind {
-  return booleanOption(parsed, 'sandbox') ? 'sandbox' : 'production';
+function signInChoice(parsed: ParsedArgs): SignInChoice {
+  const { profile } = parsed.options;
+  return {
+    environment: booleanOption(parsed, 'sandbox') ? 'sandbox' : 'production',
+    ...(profile === undefined ? {} : { signInProfile: String(profile) }),
+  };
 }
 
 /** The sign-in endpoints live at the origin, so a path would be dropped without a word. */

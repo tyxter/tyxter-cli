@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { readSignIn, writeSignIn } from 'tyxter/sign-in';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,13 +64,15 @@ async function startTyxter() {
       back.searchParams.set('code', code);
     } else back.searchParams.set('error', 'access_denied');
     back.searchParams.set('state', query.get('state')!);
-    back.searchParams.set('iss', url);
+    back.searchParams.set('iss', query.get('issuer')!);
     return back.href;
   };
 
   const answer = async (request: IncomingMessage, response: ServerResponse) => {
     const target = new URL(request.url ?? '/', url);
     const { pathname, searchParams: query } = target;
+    /** The name this server was called by. */
+    const self = `http://${request.headers.host}`;
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk as Buffer));
     const form = new URLSearchParams(Buffer.concat(chunks).toString());
@@ -93,7 +95,7 @@ async function startTyxter() {
       const back = query.get('redirect_uri') ?? '';
       const accepted =
         query.get('client_id') === 'tyxter-cli' && query.get('response_type') === 'code' &&
-        query.get('code_challenge_method') === 'S256' && query.get('resource') === `${url}/v1` &&
+        query.get('code_challenge_method') === 'S256' && query.get('resource') === `${self}/v1` &&
         !query.has('scope') && Boolean(query.get('machine_name')) &&
         (/^http:\/\/127\.0\.0\.1:\d+\/callback$/.test(back) || back === `${url}/oauth/cli/code`);
       if (!accepted) {
@@ -103,6 +105,7 @@ async function startTyxter() {
       const requestId = `cli_req_${pending.size + 1}`;
       pending.set(requestId, query);
       secrets.push(query.get('state')!);
+      query.set('issuer', self);
       redirect(`${url}/oauth/cli/consent?request_id=${requestId}`);
     } else if (pathname === '/oauth/cli/consent') {
       if (fake.person === 'wait') response.end('Connect this computer?');
@@ -226,9 +229,9 @@ const environment = (extra: Record<string, string> = {}) => ({
   TYXTER_CLI_STATE_DIR: join(home, 'state'), ...extra,
 });
 
-function start(command: string[], env: Record<string, string> = {}) {
+function start(command: string[], env: Record<string, string> = {}, shell = environment(env)) {
   const child = spawn(command[0]!, command.slice(1), {
-    env: environment(env), stdio: ['pipe', 'pipe', 'pipe'],
+    env: shell, stdio: ['pipe', 'pipe', 'pipe'],
   });
   children.push(child);
   const output = { stdout: '', stderr: '' };
@@ -331,7 +334,7 @@ describe('tyxter login for an agent', () => {
       next_step: expect.stringContaining('complete_command'),
     });
     // The answer cannot come back from a browser on another device.
-    expect(started.next_step).toMatch(/another device.*login --sandbox .*--no-browser/);
+    expect(started.next_step).toMatch(/another device.*login --no-browser --sandbox /);
     expect(started.next_step).toContain(`--api-url ${tyxter.url} --app-url ${tyxter.url}`);
     expect(Date.parse(started.expires_at!) - Date.now()).toBeGreaterThan(14 * 60_000);
     expect(await browserPage()).toBe('200 A dashboard page');
@@ -466,9 +469,7 @@ describe('what a login replaces', () => {
     const code = new URL(tyxter.decide(tyxter.waiting().requestId)).searchParams.get('code')!;
     const done = await complete(started, { TYXTER_CONFIG_DIR: '', TYXTER_API_URL: '' }, code);
     expect(done, done.stderr).toMatchObject({ code: 0 });
-    expect(JSON.parse(done.stdout)).toMatchObject({
-      warnings: [expect.stringContaining(`TYXTER_PROFILE=work and TYXTER_CONFIG_DIR=${config}`)],
-    });
+    expect(JSON.parse(done.stdout)).toMatchObject({ warnings: [] });
     expect(await readSignIn('default')).toEqual(before);
     expect(await readSignIn('work')).toMatchObject({ access_token: tyxter.signIns[1]!.access });
     expect(tyxter.signIns.map((one) => one.revoked)).toEqual([false, false]);
@@ -547,7 +548,7 @@ describe('a stored sign-in', () => {
     const missing = await run(['checkpoint']);
     expect(missing.code).toBe(1);
     expect(missing.stderr).toMatch(/No sandbox credentials\. Run .*login --sandbox/);
-    expect((await run(['listen', 'prod', ...hook])).stderr).toMatch(/No production credentials\. Run .*login`,/);
+    expect((await run(['listen', 'prod', ...hook])).stderr).toMatch(/No production credentials\. Run .*login --config-dir/);
 
     await signedIn(['--sandbox']);
     await signedIn();
@@ -667,5 +668,213 @@ describe('a stored sign-in', () => {
     expect(key.stdout).toContain('Sign-in in profile sandbox: ended, not in use');
     expect(printed).not.toMatch(/tx_sandbox_mine|tx_part|\u001b/);
     expectNoSecrets();
+  });
+});
+
+// Without a display only Linux takes the flow that needs no browser.
+describe.skipIf(process.platform !== 'linux')('every command the CLI prints', () => {
+  /** Would run a program if a shell read it, and does not end the quotes around it. */
+  const profile = "work's $(touch pwned)";
+  const program = [process.execPath, '--import', 'tsx', resolve('src/main.ts')].join(' ');
+
+  /** Fields of a JSON line, words between backticks, or the end of a line. */
+  function commandsIn(output: string): string[] {
+    const found: string[] = [];
+    const read = (value: unknown): void => {
+      if (typeof value === 'object' && value) return Object.values(value).forEach(read);
+      if (typeof value !== 'string') return;
+      const parts = value.startsWith(program)
+        ? [value]
+        : [...value.matchAll(/`([^`]+)`|(?:Next|replay with): (.+)/g)].map((match) => match[1] ?? match[2]!);
+      found.push(...parts.filter((part) => part.startsWith(program)));
+    };
+    for (const line of output.split(/\r?\n/)) {
+      let value: unknown = line;
+      try { value = JSON.parse(line); } catch { /* A line of text. */ }
+      read(value);
+    }
+    expect(found, output).toHaveLength(output.split(program).length - 1);
+    return found;
+  }
+
+  it('acts on the sign-in it is about, from a shell without any variable', async () => {
+    config = join(home, 'my config');
+    vi.stubEnv('TYXTER_CONFIG_DIR', config);
+    const mine = { TYXTER_PROFILE: profile };
+    const bare = { HOME: home, TYXTER_CLI_STATE_DIR: join(home, 'state') };
+    const hook = ['--forward-to', 'http://127.0.0.1:1/hook'];
+    const page = (events: unknown[]) => JSON.stringify({
+      object: 'webhook_event_listen', data: events, has_more: false, next_cursor: 'cur_1',
+    });
+    let events: unknown[] = [];
+    const ended: string[] = [];
+    tyxter.instead = (path, form) => {
+      if (path === '/oauth/revoke') ended.push(form.get('token')!);
+      if (path === '/v1/webhook-events/listen') return [200, page(events)];
+      if (path === '/v1/sandbox/inbound-messages') return [400, '{"error":{"code":"dry_run_unsupported"}}'];
+      return undefined;
+    };
+
+    // Sign-ins that a command without its flags would find, in both directories.
+    const signIn = (kind: FakeSignIn['kind'], name: string) => ({
+      api_url: tyxter.url, app_url: tyxter.url, refresh_token: `tyxter_rt_${name}`,
+      access_token: `tyxter_at_${kind === 'production' ? 'live' : 'sandbox'}_${name}`,
+      access_token_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      organization: { id: 'org_1', name: 'O' }, project: { id: 'prj_1', name: 'P' },
+      environment: { id: `env_${kind}`, kind },
+    });
+    const directories = [config, join(home, '.config', 'tyxter')];
+    const others = async () => {
+      const found = [];
+      for (const directory of directories) {
+        vi.stubEnv('TYXTER_CONFIG_DIR', directory);
+        found.push(await readSignIn('default'), await readSignIn('sandbox'));
+      }
+      vi.stubEnv('TYXTER_CONFIG_DIR', config);
+      return found;
+    };
+    for (const directory of directories) {
+      vi.stubEnv('TYXTER_CONFIG_DIR', directory);
+      await writeSignIn(signIn('production', 'other'), 'default');
+      await writeSignIn(signIn('sandbox', 'other'), 'sandbox');
+    }
+    const untouched = await others();
+
+    /** What the profile holds before a scenario. */
+    const hold = async (kind: FakeSignIn['kind'], name: string) => {
+      const held = signIn(kind, name);
+      tyxter.signIns.push({ kind, access: held.access_token, refresh: held.refresh_token, revoked: false });
+      await writeSignIn(held, profile);
+    };
+    const fileOf = (command: string) => {
+      const id = /--complete ([0-9a-f]{16})/.exec(command)![1];
+      return join(config, `login-${id}.json`);
+    };
+    const field = (output: string, name: string) =>
+      (JSON.parse(output) as Record<string, string>)[name]!;
+
+    /** Runs a command in the bare shell and checks what it acted on. Returns what it printed. */
+    const act = async (command: string): Promise<string> => {
+      const words = command.slice(program.length + 1);
+      tyxter.authorizations.length = 0;
+      let ready = command;
+      if (words.includes(' --code CODE')) {
+        const url = new URL(tyxter.decide(tyxter.waiting().requestId, 'approve'));
+        ready = command.replace('--code CODE', `--code ${url.searchParams.get('code')}`);
+      }
+      const { child, output, exit } = start(['/bin/sh', '-c', `exec ${ready}`], {}, bare as never);
+      if (/^(?:listen|events)/.test(words)) {
+        await vi.waitFor(() => expect(tyxter.authorizations, output.stderr).not.toEqual([]), 5000);
+        child.kill('SIGINT');
+      }
+      const done = await exit;
+      if (words.startsWith('login --complete')) {
+        expect(done, done.stderr).toMatchObject({ code: 0 });
+        expect(await readSignIn(profile)).toMatchObject({
+          access_token: tyxter.signIns.at(-1)!.access, api_url: tyxter.url, app_url: tyxter.url,
+        });
+      } else if (words.startsWith('login')) {
+        expect(done, done.stderr).toMatchObject({ code: 0 });
+        const file = await readFile(fileOf(field(done.stdout, 'complete_command')), 'utf8');
+        expect(JSON.parse(file)).toMatchObject({
+          profile, environment: words.includes('--sandbox') ? 'sandbox' : 'production',
+        });
+      } else if (words.startsWith('auth status')) {
+        expect(done.stdout).toContain('$(touch pwned)');
+      } else {
+        const { access_token } = (await readSignIn(profile))!;
+        expect([...new Set(tyxter.authorizations)], words).toEqual([access_token]);
+      }
+      return done.stdout + done.stderr;
+    };
+
+    const seen = new Set<string>();
+    /** Runs the commands of an output, then those that they print, until none is new. */
+    const follow = async (output: string, scenario: string) => {
+      const waiting = commandsIn(output);
+      expect(waiting, `${scenario}: ${output}`).not.toEqual([]);
+      for (let command = waiting.shift(); command; command = waiting.shift()) {
+        const kind = command.slice(program.length + 1).replace(/[0-9a-f]{16}/, 'ID');
+        if (seen.has(kind)) continue;
+        seen.add(kind);
+        waiting.push(...commandsIn(await act(command)));
+      }
+      expect(await others(), scenario).toEqual(untouched);
+    };
+    const all = ({ stdout, stderr }: { stdout: string; stderr: string }) => stdout + stderr;
+    const say = async (args: string[], env = {}) => all(await run(args, { ...mine, ...env }));
+
+    for (const args of [
+      ['checkpoint'], ['listen', 'prod', ...hook], ['auth', 'token'], ['auth', 'token', '--sandbox'],
+      ['auth', 'status'], ['login', '--complete', '0123456789abcdef'],
+    ]) {
+      await writeSignIn(null, profile);
+      await follow(await say(args), args.join(' '));
+    }
+    await follow(await say(['login']), 'JSON for a browser');
+    await follow(all(await terminal(['login', '--sandbox'], mine).exit), 'a terminal');
+
+    const pasted = await login(['--no-browser'], mine);
+    await follow(all(await complete(pasted, mine, 'cli_code_wrong')), 'a refused code');
+    const file = fileOf(pasted.complete_command!);
+    const past = { ...JSON.parse(await readFile(file, 'utf8')) as object, expires_at: '2026-01-01T00:00:00.000Z' };
+    await writeFile(file, JSON.stringify(past));
+    await follow(all(await complete(pasted, mine, 'cli_code_wrong')), 'an expired link');
+
+    tyxter.person = 'wait';
+    const stopped = await login([], mine);
+    const { pid } = JSON.parse(await readFile(fileOf(stopped.complete_command!), 'utf8')) as { pid: number };
+    process.kill(pid, 'SIGKILL');
+    await follow(all(await complete(stopped, mine)), 'a stopped process');
+    const failed = await login([], mine);
+    const back = new URL(tyxter.decide(tyxter.waiting().requestId, 'deny'));
+    back.searchParams.set('error', 'server_error');
+    expect(await (await fetch(back)).text()).toBe('Go back to your terminal.');
+    await follow(all(await complete(failed, mine)), 'a failed approval');
+    tyxter.person = 'approve';
+
+    await hold('sandbox', 'held1');
+    await follow(await say(['checkpoint', '--api-url', tyxter.url.replace('127.0.0.1', 'localhost')]), 'another API');
+    await hold('production', 'held2');
+    await follow(await say(['checkpoint']), 'a production sign-in');
+    await hold('sandbox', 'held3');
+    await follow(await say(['listen', 'prod', ...hook]), 'a sandbox sign-in');
+    await follow(await say(['simulate', 'inbound', '--from', 'a', '--to', 'b']), 'an ended simulation');
+    events = [{ id: 'out_1', type: 'message.received', payload: {} }];
+    await follow(await say(['listen', '--once', ...hook]), 'a failed forward');
+    await follow(await say(['listen', '--once', '--json', ...hook]), 'a failed forward as JSON');
+    events = [];
+    tyxter.signIns.at(-1)!.revoked = true;
+    await writeSignIn({ ...signIn('sandbox', 'held3'), access_token_expires_at: '2026-01-01T00:00:00.000Z' }, profile);
+    await follow(await say(['checkpoint']), 'an ended sign-in');
+    await writeSignIn({ ...signIn('sandbox', 'x'), access_token: 'tx_live_x' }, profile);
+    await follow(await say(['checkpoint']), 'a token from elsewhere');
+
+    // The new login writes the damaged file anew, so the other sign-ins in it are lost before it.
+    directories.shift();
+    untouched.splice(0, 2);
+    await writeFile(join(config, 'credentials.json'), '{');
+    await follow(await say(['checkpoint']), 'a damaged file');
+
+    expect(ended.filter((token) => token.endsWith('_other'))).toEqual([]);
+    expect([...new Set([...seen].map((command) =>
+      command.split(' ').slice(0, 2).join(' ').replace(/ --(?!complete).*/, '')))].sort()).toEqual([
+      'auth status', 'events resend', 'listen', 'listen prod', 'login', 'login --complete',
+    ]);
+    await expect(stat('pwned')).rejects.toThrow('ENOENT');
+  }, 90_000);
+
+  it('takes its flags before the variables', async () => {
+    const chosen = join(home, 'chosen');
+    const started = await login(['--no-browser', '--profile', 'work', '--config-dir', chosen], { TYXTER_PROFILE: 'other' });
+    const code = new URL(tyxter.decide(tyxter.waiting().requestId)).searchParams.get('code')!;
+    expect(await complete(started, { TYXTER_PROFILE: 'other' }, code)).toMatchObject({ code: 0 });
+    vi.stubEnv('TYXTER_CONFIG_DIR', chosen);
+    expect(await readSignIn('work')).toMatchObject({ access_token: tyxter.signIns[0]!.access });
+    expect(await readSignIn('other')).toBeNull();
+    const flags = ['--profile', 'work', '--config-dir', chosen];
+    expect((await run(['auth', 'token', ...flags])).stdout).toBe(`${tyxter.signIns[0]!.access}\n`);
+    expect((await run(['logout', ...flags])).code).toBe(0);
+    expect(await readSignIn('work')).toBeNull();
   });
 });

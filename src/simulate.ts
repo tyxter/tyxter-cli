@@ -1,3 +1,4 @@
+import { type CommandTarget, EXAMPLE_FORWARD_URL, printedCommand } from './command.js';
 import { credentialName } from './credentials.js';
 import { endpointUrl, type FetchLike, HttpStatusError, readFailure } from './http.js';
 import {
@@ -8,9 +9,9 @@ import {
   type MessageResponse,
 } from './schemas.js';
 
-const simulationEndedMessage = (credential: string) =>
-  `This sandbox ${credential} no longer simulates messages: it reads your production environment and only checks writes. ` +
-  'To test with a real event, run tyxter listen --from-now --events message.received --forward-to <url> and send a WhatsApp message from your phone to your connected number. ' +
+const simulationEndedMessage = (target: CommandTarget) =>
+  `This sandbox ${credentialName(target)} no longer simulates messages: it reads your production environment and only checks writes. ` +
+  `To test with a real event, run \`${printedCommand('listen', target, ['--from-now', '--events', 'message.received', '--forward-to', EXAMPLE_FORWARD_URL])}\` and send a WhatsApp message from your phone to your connected number. ` +
   'To connect a number, open https://tyxter.com/connect-whatsapp';
 
 export interface SimulateInboundOptions {
@@ -54,13 +55,13 @@ export async function simulateInboundMessage(
     headers,
     body: JSON.stringify(payload),
   });
-  if (!response.ok) await readSimulationFailure(response, credentialName(options));
+  if (!response.ok) await readSimulationFailure(response, { ...options, environment: 'sandbox' });
 
   return MessageResponseSchema.parse(await response.json());
 }
 
 /** A sandbox key that reads production is refused here with `dry_run_unsupported`. */
-async function readSimulationFailure(response: Response, credential: string): Promise<never> {
+async function readSimulationFailure(response: Response, target: CommandTarget): Promise<never> {
   try {
     return await readFailure(response, 'sandbox inbound simulation');
   } catch (error) {
@@ -68,7 +69,7 @@ async function readSimulationFailure(response: Response, credential: string): Pr
       throw error;
     }
     throw new HttpStatusError(
-      simulationEndedMessage(credential), error.status, error.body, error.action,
+      simulationEndedMessage(target), error.status, error.body, error.action,
     );
   }
 }

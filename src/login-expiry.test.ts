@@ -50,8 +50,8 @@ it('does not send a code after the request ended', async () => {
   const id = createLoginId();
   await writeLoginFile(id, {
     status: 'waiting_for_code', environment: 'sandbox', profile: 'sandbox',
-    expires_at: new Date(Date.now() - 1).toISOString(), api_url: login.apiUrl,
-    redirect_uri: 'https://tyxter.test/oauth/cli/code', verifier: 'v',
+    expires_at: new Date(Date.now() - 1).toISOString(), api_url: login.apiUrl, app_url: login.appUrl,
+    verifier: 'v',
   });
   await expect(completeLogin({ id, code: 'cli_code_1', json: true })).rejects.toThrow('link expired');
   expect(requests).toEqual([]);

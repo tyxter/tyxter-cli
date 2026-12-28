@@ -61,9 +61,9 @@ describe('a profile that holds the other environment', () => {
   it('is neither printed nor signed out by mistake', async () => {
     await writeSignIn(signIn('production'), 'shop');
     vi.stubEnv('TYXTER_PROFILE', 'shop');
-    expect(await printableToken('production')).toBe('tyxter_at_live_1');
-    await expect(printableToken('sandbox')).rejects.toThrow('holds a production sign-in');
-    await expect(logout('sandbox')).rejects.toThrow('holds a production sign-in');
+    expect(await printableToken({ environment: 'production' })).toBe('tyxter_at_live_1');
+    await expect(printableToken({ environment: 'sandbox' })).rejects.toThrow('holds a production sign-in');
+    await expect(logout({ environment: 'sandbox' })).rejects.toThrow('holds a production sign-in');
     expect(request).not.toHaveBeenCalled();
   });
 });

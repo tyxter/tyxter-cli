@@ -38,6 +38,24 @@ describe('CLI argument parsing', () => {
     })).toMatchObject({ options: { apiKey: 'tx_sandbox_flag', keySource: '--api-key' } });
   });
 
+  it('takes a profile and a directory wherever a sign-in is used', () => {
+    const env = { TYXTER_WEBHOOK_FORWARD_URL: 'http://localhost/hook', TYXTER_SIMULATE_FROM: 'a', TYXTER_SIMULATE_TO: 'b' };
+    for (const command of [
+      'login', 'logout', 'auth status', 'auth token', 'listen', 'listen prod', 'checkpoint', 'doctor',
+      'tour', 'simulate inbound', 'events resend out_1', 'logs tail',
+    ]) {
+      expect(parseCli([...command.split(' '), '--profile', 'work', '--config-dir', '/x'], env), command)
+        .toMatchObject({ options: { signInProfile: 'work' }, configDir: '/x' });
+    }
+    expect(() => parseCli(['status', '--profile', 'work'], env)).toThrow('not supported');
+    // A key is used first, so the profile would be left unused without a word.
+    const withKey = { ...env, TYXTER_API_KEY: 'tx_sandbox_test' };
+    expect(() => parseCli(['listen', '--profile', 'work'], withKey)).toThrow('an API key is used before one');
+    expect(parseCli(['auth', 'status', '--profile', 'work'], withKey)).toMatchObject({
+      options: { apiKey: 'tx_sandbox_test', signInProfile: 'work' },
+    });
+  });
+
   it('parses the login of each environment and refuses flags it would ignore', () => {
     expect(parseCli(['login'], {})).toEqual({
       kind: 'login',
@@ -54,11 +72,10 @@ describe('CLI argument parsing', () => {
     } });
     const id = '0123456789abcdef';
     expect(parseCli(['login', '--complete', id, '--config-dir', '/x', '--code', 'cli_code_1'], {})).toEqual({
-      kind: 'login-complete', options: { id, code: 'cli_code_1', configDir: '/x', json: false },
+      kind: 'login-complete', options: { id, code: 'cli_code_1', json: false }, configDir: '/x',
     });
     expect(() => parseCli(['login', '--complete', '../../x'], {})).toThrow('must be the id');
     expect(() => parseCli(['login', '--code', 'x'], {})).toThrow('--code needs --complete');
-    expect(() => parseCli(['login', '--config-dir', '/x'], {})).toThrow('--config-dir needs --complete');
     expect(() => parseCli(['login', '--complete', id, '--sandbox'], {})).toThrow('cannot be used');
     expect(() => parseCli(['login', '--api-url', 'https://api.tyxter.com/v1'], {})).toThrow('without a path');
     expect(() => parseCli(['login', '--api-url', 'file:///etc'], {})).toThrow('http or https');

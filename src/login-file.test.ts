@@ -25,6 +25,7 @@ afterEach(async () => {
 
 const failed = {
   status: 'failed', environment: 'sandbox', profile: 'sandbox', message: 'No.',
+  api_url: 'https://api.tyxter.test', app_url: 'https://tyxter.test',
   expires_at: new Date().toISOString(),
 } as const;
 

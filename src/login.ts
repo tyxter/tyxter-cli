@@ -1,19 +1,18 @@
 import { spawn } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { signInFilePath, type TyxterSignIn, writeSignIn } from 'tyxter/sign-in';
+import { type TyxterSignIn, writeSignIn } from 'tyxter/sign-in';
 
-import { DEFAULT_API_URL, DEFAULT_APP_URL } from './args.js';
+import { DEFAULT_API_URL, DEFAULT_APP_URL, type SignInChoice } from './args.js';
 import { hasLocalBrowser, openBrowser } from './browser.js';
-import { cliArgv, cliCommand } from './command.js';
+import { cliArgv, commandWords, EXAMPLE_FORWARD_URL, printedCommand } from './command.js';
 import {
   keyEnvironment,
-  loginCommand,
-  profileFor,
   readAccount,
   readReplaced,
+  type SignInTarget,
+  signInTarget,
   tokenEnvironment,
 } from './credentials.js';
 import { errorMessage } from './http.js';
@@ -33,10 +32,9 @@ import {
   requestApproval,
   revokeToken,
 } from './oauth.js';
-import type { EnvironmentKind, LoginFile, OAuthTokens, SignInOwner } from './schemas.js';
+import type { LoginFile, OAuthTokens, SignInOwner } from './schemas.js';
 
-export interface LoginOptions {
-  readonly environment: EnvironmentKind;
+export interface LoginOptions extends SignInChoice {
   /** The API's origin. */
   readonly apiUrl: string;
   /** The dashboard's origin, for the page that shows a code. */
@@ -48,14 +46,7 @@ export interface LoginOptions {
 export interface CompleteLoginOptions {
   readonly id: string;
   readonly code?: string;
-  /** Where the login's file is, when the shell that started it had chosen a directory. */
-  readonly configDir?: string;
   readonly json: boolean;
-}
-
-/** Fixed when a login starts: whoever finishes it can have another TYXTER_PROFILE. */
-interface LoginTarget extends Pick<LoginOptions, 'apiUrl' | 'environment'> {
-  readonly profile: string;
 }
 
 interface LoginResult {
@@ -68,23 +59,24 @@ const START_TIMEOUT_MS = 30_000;
 const CODE_ATTEMPTS = 3;
 
 export async function runLogin(options: LoginOptions): Promise<void> {
+  const target = signInTarget(options.environment, options);
   await prepareLoginDirectory();
   // Fails now, not after the approval, when this version may not write the sign-ins.
-  await readReplaced(profileFor(options.environment));
+  await readReplaced(target);
   const codePage = options.noBrowser || !hasLocalBrowser();
   if (options.json || !hasTerminal()) {
-    await (codePage ? printCodeLogin(options) : printBrowserLogin(options));
+    await (codePage ? printCodeLogin(target) : printBrowserLogin(target));
     return;
   }
-  printResult(await (codePage ? codeLogin(options) : browserLogin(options)), false);
+  await (codePage ? codeLogin(target) : browserLogin(target));
 }
 
 function hasTerminal(): boolean {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }
 
-async function browserLogin(options: LoginOptions): Promise<LoginResult> {
-  const login = await startBrowserLogin(options);
+async function browserLogin(target: SignInTarget): Promise<void> {
+  const login = await startBrowserLogin(target);
   const opened = await openBrowser(login.approvalUrl);
   console.log(
     opened
@@ -93,13 +85,12 @@ async function browserLogin(options: LoginOptions): Promise<LoginResult> {
   );
   console.log(login.approvalUrl.href);
   console.log('For a browser on another computer, stop this and add --no-browser.');
-  return login.finish();
+  printResult(await login.finish(), false, login.target);
 }
 
 /** Asks for approval with the answer coming back to a port of this computer. */
-async function startBrowserLogin(options: LoginOptions) {
-  const { apiUrl, environment } = options;
-  const target: LoginTarget = { apiUrl, environment, profile: profileFor(environment) };
+async function startBrowserLogin(asked: SignInTarget) {
+  const { apiUrl, environment } = asked;
   const secrets = createLoginSecrets();
   const callback = await openLoginCallback({ state: secrets.state, issuer: apiUrl });
   const { redirectUri } = callback;
@@ -111,16 +102,18 @@ async function startBrowserLogin(options: LoginOptions) {
     await callback.close();
     throw error;
   }
+  // The API names its dashboard; the one asked for was a guess.
+  const target: SignInTarget = { ...asked, appUrl: approvalUrl.origin };
   const finish = async (): Promise<LoginResult> => {
     try {
       const answer = await before(expiresAt, callback.answer);
-      if (!answer) throw expired(environment);
+      if (!answer) throw expired(target);
       if ('error' in answer.result) {
         if (answer.result.error !== 'access_denied') {
           await answer.fail();
-          throw new Error(`The sign-in failed. Run \`${loginCommand(environment)}\` to try again.`);
+          throw new Error(`The sign-in failed. Run \`${printedCommand('login', target)}\` to try again.`);
         }
-        await answer.redirect(`${approvalUrl.origin}/oauth/cli/code?error=access_denied`);
+        await answer.redirect(`${target.appUrl}/oauth/cli/code?error=access_denied`);
         throw new Error('The sign-in was denied. Nothing changed on this computer.');
       }
       let stored: StoredLogin;
@@ -132,7 +125,7 @@ async function startBrowserLogin(options: LoginOptions) {
         await answer.fail();
         throw error;
       }
-      await answer.redirect(`${approvalUrl.origin}/oauth/cli/done`);
+      await answer.redirect(`${target.appUrl}/oauth/cli/done`);
       return await endReplaced(stored);
     } finally {
       await callback.close();
@@ -141,29 +134,33 @@ async function startBrowserLogin(options: LoginOptions) {
   return { target, approvalUrl, expiresAt, finish };
 }
 
-async function codeLogin(options: LoginOptions): Promise<LoginResult> {
-  const login = await startCodeLogin(options);
+async function codeLogin(target: SignInTarget): Promise<void> {
+  const login = await startCodeLogin(target);
   console.log('Open this link in any browser and approve the sign-in:');
   console.log(login.approvalUrl.href);
   for (let attempt = 1; ; attempt += 1) {
-    const code = await askForCode(login.expiresAt, options.environment);
+    const code = await askForCode(login.expiresAt, target);
     let tokens: OAuthTokens;
     try {
-      tokens = await exchangePastedCode(login, code);
+      tokens = await exchangePastedCode(target, login.verifier, code);
     } catch (error) {
       if (!(error instanceof RefusedCodeError) || attempt === CODE_ATTEMPTS) throw error;
       console.error(error.message);
       continue;
     }
-    return endReplaced(await store(login.target, tokens));
+    printResult(await endReplaced(await store(target, tokens)), false, target);
+    return;
   }
 }
 
-async function startCodeLogin(options: LoginOptions) {
-  const { apiUrl, appUrl, environment } = options;
-  const target: LoginTarget = { apiUrl, environment, profile: profileFor(environment) };
+function codePageUrl(target: SignInTarget): string {
+  return `${target.appUrl}/oauth/cli/code`;
+}
+
+async function startCodeLogin(target: SignInTarget) {
+  const { apiUrl, appUrl, environment } = target;
   const secrets = createLoginSecrets();
-  const redirectUri = `${appUrl}/oauth/cli/code`;
+  const redirectUri = codePageUrl(target);
   const expiresAt = new Date(Date.now() + LOGIN_TTL_MS);
   let approvalUrl: URL;
   try {
@@ -175,32 +172,33 @@ async function startCodeLogin(options: LoginOptions) {
       `${error.message}\n--no-browser used the dashboard ${appUrl}. Name the one of ${apiUrl} with --app-url or TYXTER_APP_URL.`,
     );
   }
-  return { target, redirectUri, verifier: secrets.verifier, approvalUrl, expiresAt };
+  return { verifier: secrets.verifier, approvalUrl, expiresAt };
 }
 
 /** The API gives one answer for a wrong and an expired code, which lives five minutes. */
 class RefusedCodeError extends Error {
-  constructor(environment: EnvironmentKind) {
+  constructor(target: SignInTarget) {
     super(
-      `That code is wrong or expired. Copy it from the page again, or start over with \`${loginCommand(environment)} --no-browser\`.`,
+      `That code is wrong or expired. Copy it from the page again, or start over with \`${printedCommand('login', target, ['--no-browser'])}\`.`,
     );
   }
 }
 
 async function exchangePastedCode(
-  login: { target: LoginTarget; redirectUri: string; verifier: string },
+  target: SignInTarget,
+  verifier: string,
   code: string,
 ): Promise<OAuthTokens> {
-  const { target, redirectUri, verifier } = login;
+  const { apiUrl } = target;
   try {
-    return await exchangeCode({ apiUrl: target.apiUrl, redirectUri, verifier, code });
+    return await exchangeCode({ apiUrl, redirectUri: codePageUrl(target), verifier, code });
   } catch (error) {
     if (!(error instanceof OAuthError) || error.code !== 'invalid_grant') throw error;
-    throw new RefusedCodeError(target.environment);
+    throw new RefusedCodeError(target);
   }
 }
 
-async function askForCode(expiresAt: Date, environment: EnvironmentKind): Promise<string> {
+async function askForCode(expiresAt: Date, target: SignInTarget): Promise<string> {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   const closed = new Promise<null>((resolve) => terminal.once('close', () => resolve(null)));
   try {
@@ -211,7 +209,7 @@ async function askForCode(expiresAt: Date, environment: EnvironmentKind): Promis
       const line = await before(expiresAt, Promise.race([question.catch(() => null), closed]));
       // Leaves the prompt's line before the reason is printed.
       if (!line && line !== '') process.stdout.write('\n');
-      if (line === undefined) throw expired(environment);
+      if (line === undefined) throw expired(target);
       if (line === null) throw new Error('Login canceled. Nothing changed on this computer.');
       if (line.trim()) return line.trim();
     }
@@ -221,20 +219,12 @@ async function askForCode(expiresAt: Date, environment: EnvironmentKind): Promis
 }
 
 /** Leaves a process behind that waits for the browser, and prints how to follow it. */
-async function printBrowserLogin(options: LoginOptions): Promise<void> {
+async function printBrowserLogin(target: SignInTarget): Promise<void> {
   const id = createLoginId();
   const [node, ...cli] = cliArgv();
   const child = spawn(
     node!,
-    [
-      ...cli,
-      'login',
-      '--background',
-      id,
-      '--api-url',
-      options.apiUrl,
-      ...(options.environment === 'sandbox' ? ['--sandbox'] : []),
-    ],
+    [...cli, ...commandWords('login', target, ['--background', id])],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );
   let gone = false;
@@ -257,9 +247,8 @@ async function printBrowserLogin(options: LoginOptions): Promise<void> {
     await removeLoginFile(id);
     throw new Error(file.status === 'failed' ? file.message : 'The login ended early. Try again.');
   }
-  const approvalUrl = new URL(file.approval_url);
-  const opened = await openBrowser(approvalUrl);
-  const elsewhere = startCommand({ ...options, appUrl: approvalUrl.origin }, '--no-browser');
+  const opened = await openBrowser(new URL(file.approval_url));
+  const elsewhere = printedCommand('login', fileTarget(file), ['--no-browser']);
   printJson({
     object: 'tyxter_cli_login',
     status: file.status,
@@ -267,80 +256,57 @@ async function printBrowserLogin(options: LoginOptions): Promise<void> {
     approval_url: file.approval_url,
     browser_opened: opened,
     expires_at: file.expires_at,
-    complete_command: completeCommand(id),
+    complete_command: printedCommand('login', target, ['--complete', id]),
     next_step: `Give the person approval_url and ask them to approve it on this computer. Then run complete_command: it waits for their decision and exits 0 when this computer is signed in, or 1 with the reason on stderr. If it is interrupted, run it again. If their browser is on another device, its answer cannot reach this computer: run \`${elsewhere}\` instead.`,
   });
 }
 
-/** The command that starts this login again, in a shell without its environment. */
-function startCommand(options: LoginOptions, ...extra: string[]): string {
-  const { environment, apiUrl, appUrl } = options;
-  return cliCommand([
-    'login',
-    ...(environment === 'sandbox' ? ['--sandbox'] : []),
-    ...(apiUrl === DEFAULT_API_URL ? [] : ['--api-url', apiUrl]),
-    ...(appUrl === DEFAULT_APP_URL ? [] : ['--app-url', appUrl]),
-    ...extra,
-  ]);
+/** What every state of a login's file says about it. */
+function fileBase({ environment, profile, apiUrl, appUrl }: SignInTarget, expiresAt: Date) {
+  const expires_at = expiresAt.toISOString();
+  return { environment, profile, api_url: apiUrl, app_url: appUrl, expires_at };
 }
 
-function completeCommand(id: string, ...extra: string[]): string {
-  const { TYXTER_CONFIG_DIR, XDG_CONFIG_HOME } = process.env;
-  const directory = TYXTER_CONFIG_DIR || XDG_CONFIG_HOME ? dirname(signInFilePath()) : undefined;
-  return cliCommand([
-    'login', '--complete', id,
-    ...(directory ? ['--config-dir', resolve(directory)] : []),
-    ...extra,
-  ]);
+function fileTarget({ environment, profile, api_url, app_url }: LoginFile): SignInTarget {
+  return { environment, profile, apiUrl: api_url, appUrl: app_url };
 }
 
 /** The process that `printBrowserLogin` leaves behind. Its only output is the file. */
 export async function runBackgroundLogin(options: LoginOptions, id: string): Promise<void> {
-  const { environment } = options;
-  const profile = profileFor(environment);
+  let target = signInTarget(options.environment, options);
   let expiresAt = new Date(Date.now() + LOGIN_TTL_MS);
   try {
-    const login = await startBrowserLogin(options);
-    ({ expiresAt } = login);
-    const base = { environment, profile, expires_at: expiresAt.toISOString() };
+    const login = await startBrowserLogin(target);
+    ({ target, expiresAt } = login);
     await writeLoginFile(id, {
-      ...base,
+      ...fileBase(target, expiresAt),
       status: 'waiting_for_approval',
       approval_url: login.approvalUrl.href,
       pid: process.pid,
     });
-    await writeLoginFile(id, { ...base, status: 'signed_in', ...(await login.finish()) });
+    const result = await login.finish();
+    await writeLoginFile(id, { ...fileBase(target, expiresAt), status: 'signed_in', ...result });
   } catch (error) {
     await writeLoginFile(id, {
-      environment,
-      profile,
-      expires_at: expiresAt.toISOString(),
+      ...fileBase(target, expiresAt),
       status: 'failed',
       message: errorMessage(error),
     });
   }
 }
 
-async function printCodeLogin(options: LoginOptions): Promise<void> {
-  const login = await startCodeLogin(options);
+async function printCodeLogin(target: SignInTarget): Promise<void> {
+  const { verifier, approvalUrl, expiresAt } = await startCodeLogin(target);
   const id = createLoginId();
-  await writeLoginFile(id, {
-    status: 'waiting_for_code',
-    environment: login.target.environment,
-    profile: login.target.profile,
-    expires_at: login.expiresAt.toISOString(),
-    api_url: login.target.apiUrl,
-    redirect_uri: login.redirectUri,
-    verifier: login.verifier,
-  });
+  await writeLoginFile(id, { ...fileBase(target, expiresAt), status: 'waiting_for_code', verifier });
   printJson({
     object: 'tyxter_cli_login',
     status: 'waiting_for_code',
-    environment: options.environment,
-    approval_url: login.approvalUrl.href,
+    environment: target.environment,
+    approval_url: approvalUrl.href,
     browser_opened: false,
-    expires_at: login.expiresAt.toISOString(),
-    complete_command: completeCommand(id, '--code', 'CODE'),
+    expires_at: expiresAt.toISOString(),
+    complete_command: printedCommand('login', target, ['--complete', id, '--code', 'CODE']),
     next_step:
       'Give the person approval_url and ask them to approve it in any browser and send you the code the page shows. Then run complete_command with that code in place of CODE: it exits 0 when this computer is signed in, or 1 with the reason on stderr.',
   });
@@ -348,13 +314,9 @@ async function printCodeLogin(options: LoginOptions): Promise<void> {
 
 /** Finishes a login that printed JSON. */
 export async function completeLogin(options: CompleteLoginOptions): Promise<void> {
-  const { id, code, configDir } = options;
-  const usual = signInFilePath();
-  // The SDK finds its file through this variable.
-  if (configDir) process.env.TYXTER_CONFIG_DIR = configDir;
-  const elsewhere = signInFilePath() !== usual;
+  const { id, code } = options;
   let file = await readLogin(id);
-  const { environment, profile } = file;
+  const target = fileTarget(file);
   let result: LoginResult;
   if (file.status === 'waiting_for_code') {
     if (!code) {
@@ -362,12 +324,10 @@ export async function completeLogin(options: CompleteLoginOptions): Promise<void
     }
     if (Date.now() > Date.parse(file.expires_at)) {
       await removeLoginFile(id);
-      throw expired(environment);
+      throw expired(target);
     }
-    const target: LoginTarget = { apiUrl: file.api_url, environment, profile };
-    const login = { target, redirectUri: file.redirect_uri, verifier: file.verifier };
     // The file stays after a refusal, so a code that was copied badly can be sent again.
-    const tokens = await exchangePastedCode(login, code);
+    const tokens = await exchangePastedCode(target, file.verifier, code);
     await removeLoginFile(id);
     result = await endReplaced(await store(target, tokens));
   } else {
@@ -381,7 +341,7 @@ export async function completeLogin(options: CompleteLoginOptions): Promise<void
       if (!waiting && file.status === 'waiting_for_approval') {
         await removeLoginFile(id);
         throw new Error(
-          `The process that waited for the approval was stopped. Run \`${loginCommand(environment)} --no-browser\` instead: it leaves nothing running.`,
+          `The process that waited for the approval was stopped. Run \`${printedCommand('login', target, ['--no-browser'])}\` instead: it leaves nothing running.`,
         );
       }
     }
@@ -390,17 +350,15 @@ export async function completeLogin(options: CompleteLoginOptions): Promise<void
     if (file.status !== 'signed_in') throw new Error('The login ended early. Try again.');
     result = file;
   }
-  printResult(result, options.json || !hasTerminal(), [
-    ...(profile === profileFor(environment) ? [] : [`TYXTER_PROFILE=${profile}`]),
-    ...(elsewhere ? [`TYXTER_CONFIG_DIR=${configDir}`] : []),
-  ]);
+  printResult(result, options.json || !hasTerminal(), target);
 }
 
 async function readLogin(id: string): Promise<LoginFile> {
   const file = await readLoginFile(id);
   if (file) return file;
+  const status = printedCommand('auth status', signInTarget('production'));
   throw new Error(
-    `No login with id ${id} waits here. \`${cliCommand(['auth', 'status'])}\` shows whether this computer is signed in.`,
+    `No login with id ${id} waits here. \`${status}\` shows whether this computer is signed in.`,
   );
 }
 
@@ -419,8 +377,8 @@ interface StoredLogin {
 }
 
 /** Checks and saves the new sign-in. One that cannot be used here is ended, not left behind. */
-async function store(target: LoginTarget, tokens: OAuthTokens): Promise<StoredLogin> {
-  const { apiUrl, environment, profile } = target;
+async function store(target: SignInTarget, tokens: OAuthTokens): Promise<StoredLogin> {
+  const { apiUrl, appUrl, environment, profile } = target;
   const receivedAt = Date.now();
   try {
     if (tokenEnvironment(tokens.access_token) !== environment) {
@@ -431,13 +389,14 @@ async function store(target: LoginTarget, tokens: OAuthTokens): Promise<StoredLo
       apiKey: tokens.access_token,
       fetchFn: fetch,
     });
-    const replaced = await readReplaced(profile);
+    const replaced = await readReplaced(target);
     await writeSignIn(
       {
         api_url: apiUrl,
         access_token: tokens.access_token,
         access_token_expires_at: new Date(receivedAt + tokens.expires_in * 1000).toISOString(),
         refresh_token: tokens.refresh_token,
+        app_url: appUrl,
         ...owner,
       },
       profile,
@@ -463,19 +422,11 @@ async function endReplaced({ owner, replaced }: StoredLogin): Promise<LoginResul
   }
 }
 
-/** `settings` are what this shell lacks to use the sign-in it finished. */
-function printResult(
-  { owner, warning }: LoginResult,
-  json: boolean,
-  settings: readonly string[] = [],
-): void {
+function printResult({ owner, warning }: LoginResult, json: boolean, target: SignInTarget): void {
   const { organization, project, environment } = owner;
   const key = process.env.TYXTER_API_KEY;
   const warnings = [
     ...(warning ? [warning] : []),
-    ...(settings.length > 0
-      ? [`The shell that started this login set ${settings.join(' and ')}. Set the same to use this sign-in here.`]
-      : []),
     ...(key
       ? [
           `TYXTER_API_KEY is set, so that ${keyEnvironment(key)} key is used and not this sign-in. Remove it from this terminal and from the file that sets it: unset TYXTER_API_KEY`,
@@ -484,8 +435,8 @@ function printResult(
   ];
   const next =
     environment.kind === 'sandbox'
-      ? cliCommand(['listen', '--from-now', '--forward-to', 'http://localhost:3000/webhooks/tyxter'])
-      : cliCommand(['auth', 'status']);
+      ? printedCommand('listen', target, ['--from-now', '--forward-to', EXAMPLE_FORWARD_URL])
+      : printedCommand('auth status', target);
   if (json) {
     printJson({
       object: 'tyxter_cli_login',
@@ -508,8 +459,8 @@ function printJson(value: unknown): void {
   console.log(JSON.stringify(value));
 }
 
-function expired(environment: EnvironmentKind): Error {
-  return new Error(`The sign-in link expired. Run \`${loginCommand(environment)}\` again.`);
+function expired(target: SignInTarget): Error {
+  return new Error(`The sign-in link expired. Run \`${printedCommand('login', target)}\` again.`);
 }
 
 /** Undefined when the date comes first. */
