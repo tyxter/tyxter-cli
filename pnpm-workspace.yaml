@@ -6,3 +6,6 @@ allowBuilds:
 auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf
+# Tyxter's own SDK, released together with the command that needs it.
+minimumReleaseAgeExclude:
+  - tyxter@0.18.0
