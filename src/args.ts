@@ -1,14 +1,20 @@
+import type { AuthStatusOptions } from './auth.js';
+import type { CredentialOptions } from './credentials.js';
 import type { DoctorOptions } from './doctor.js';
 import type { ResendListenEventOptions } from './events.js';
 import type { RunListenerOptions } from './listener.js';
 import type { TailWebhookLogsOptions } from './logs.js';
 import type { CheckpointOptions } from './checkpoint.js';
+import type { LoginOptions } from './login.js';
+import { isLoginId } from './login-file.js';
+import type { EnvironmentKind } from './schemas.js';
 import type { SimulateInboundOptions } from './simulate.js';
 import { DEFAULT_STATE_DIR } from './state.js';
 import type { StatusOptions } from './status.js';
 import type { TourOptions } from './tour.js';
 
 export const DEFAULT_API_URL = 'https://api.tyxter.com';
+export const DEFAULT_APP_URL = 'https://tyxter.com';
 
 export type CliCommand =
   | { kind: 'help' }
@@ -22,9 +28,22 @@ export type CliCommand =
   | { kind: 'logs-tail'; options: CliLogsTailOptions }
   | { kind: 'tour'; options: CliTourOptions }
   | { kind: 'doctor'; options: CliDoctorOptions }
-  | { kind: 'status'; options: CliStatusOptions };
+  | { kind: 'status'; options: CliStatusOptions }
+  | { kind: 'login'; options: LoginOptions }
+  | { kind: 'login-background'; options: LoginOptions; id: string }
+  | { kind: 'login-complete'; options: { id: string; code?: string; json: boolean } }
+  | { kind: 'logout'; environment: EnvironmentKind }
+  | { kind: 'auth-status'; options: AuthStatusOptions & { json: boolean } }
+  | { kind: 'auth-token'; environment: EnvironmentKind };
 
-export interface CliListenOptions extends Omit<RunListenerOptions, 'signingSecret'> {
+/**
+ * A command's options with the credential still open: no key means the stored
+ * sign-in, and then the API address only if the caller named one.
+ */
+type WithCredential<T> = Omit<T, 'apiKey' | 'apiUrl' | 'fetchFn'> & CredentialOptions;
+
+export interface CliListenOptions
+  extends WithCredential<Omit<RunListenerOptions, 'signingSecret'>> {
   readonly signingSecret?: string;
   readonly fromNow: boolean;
   readonly stateDir: string;
@@ -32,7 +51,7 @@ export interface CliListenOptions extends Omit<RunListenerOptions, 'signingSecre
 }
 
 export interface CliProductionListenOptions
-  extends Omit<RunListenerOptions, 'listenSessionId' | 'signingSecret'> {
+  extends WithCredential<Omit<RunListenerOptions, 'listenSessionId' | 'signingSecret'>> {
   readonly signingSecret?: string;
   readonly stateDir: string;
   readonly json: boolean;
@@ -40,7 +59,7 @@ export interface CliProductionListenOptions
   readonly reason?: string;
 }
 
-export interface CliCheckpointOptions extends CheckpointOptions {
+export interface CliCheckpointOptions extends WithCredential<CheckpointOptions> {
   readonly signingSecret?: string;
   readonly stateDir: string;
   readonly json: boolean;
@@ -51,27 +70,28 @@ export interface CliPrintSecretOptions {
   readonly stateDir: string;
 }
 
-export interface CliSimulateInboundOptions extends SimulateInboundOptions {
+export interface CliSimulateInboundOptions extends WithCredential<SimulateInboundOptions> {
   readonly json: boolean;
 }
 
-export interface CliEventsResendOptions extends Omit<ResendListenEventOptions, 'signingSecret'> {
+export interface CliEventsResendOptions
+  extends WithCredential<Omit<ResendListenEventOptions, 'signingSecret'>> {
   readonly signingSecret?: string;
   readonly stateDir: string;
   readonly json: boolean;
 }
 
-export interface CliLogsTailOptions extends TailWebhookLogsOptions {
+export interface CliLogsTailOptions extends WithCredential<TailWebhookLogsOptions> {
   readonly json: boolean;
 }
 
-export interface CliTourOptions extends Omit<TourOptions, 'signingSecret'> {
+export interface CliTourOptions extends WithCredential<Omit<TourOptions, 'signingSecret'>> {
   readonly signingSecret?: string;
   readonly stateDir: string;
   readonly json: boolean;
 }
 
-export interface CliDoctorOptions extends DoctorOptions {
+export interface CliDoctorOptions extends WithCredential<DoctorOptions> {
   readonly json: boolean;
 }
 
@@ -105,8 +125,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
       return {
         kind: 'listen-production',
         options: {
-          apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-          apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+          ...credentialOptions(parsed, env),
           forwardTo: requiredString(parsed, env, 'forward-to', 'TYXTER_WEBHOOK_FORWARD_URL'),
           signingSecret: stringOption(parsed, env, 'secret', 'TYXTER_WEBHOOK_SECRET'),
           ...eventFilter,
@@ -159,8 +178,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     return {
       kind: 'listen',
       options: {
-        apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-        apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+        ...credentialOptions(parsed, env),
         forwardTo: requiredString(parsed, env, 'forward-to', 'TYXTER_WEBHOOK_FORWARD_URL'),
         signingSecret: stringOption(parsed, env, 'secret', 'TYXTER_WEBHOOK_SECRET'),
         cursor: stringOption(parsed, env, 'cursor', 'TYXTER_WEBHOOK_CURSOR'),
@@ -197,8 +215,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     return {
       kind: 'checkpoint',
       options: {
-        apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-        apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+        ...credentialOptions(parsed, env),
         signingSecret: stringOption(parsed, env, 'secret', 'TYXTER_WEBHOOK_SECRET'),
         cursor: stringOption(parsed, env, 'cursor', 'TYXTER_WEBHOOK_CURSOR'),
         ...eventFilter,
@@ -213,8 +230,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     return {
       kind: 'simulate-inbound',
       options: {
-        apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-        apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+        ...credentialOptions(parsed, env),
         channel: channelOption(parsed, env),
         from: requiredString(parsed, env, 'from', 'TYXTER_SIMULATE_FROM'),
         to: requiredString(parsed, env, 'to', 'TYXTER_SIMULATE_TO'),
@@ -232,8 +248,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     return {
       kind: 'events-resend',
       options: {
-        apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-        apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+        ...credentialOptions(parsed, env),
         eventId,
         forwardTo: requiredString(parsed, env, 'forward-to', 'TYXTER_WEBHOOK_FORWARD_URL'),
         signingSecret: stringOption(parsed, env, 'secret', 'TYXTER_WEBHOOK_SECRET'),
@@ -248,8 +263,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     return {
       kind: 'logs-tail',
       options: {
-        apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-        apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+        ...credentialOptions(parsed, env),
         ...eventFilter,
         status: statusOption(parsed),
         last: boundedNumberOption(parsed, env, 'last', 'TYXTER_LOGS_LAST', 0, {
@@ -272,8 +286,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     return {
       kind: 'tour',
       options: {
-        apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-        apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+        ...credentialOptions(parsed, env),
         forwardTo: requiredString(parsed, env, 'forward-to', 'TYXTER_WEBHOOK_FORWARD_URL'),
         signingSecret: stringOption(parsed, env, 'secret', 'TYXTER_WEBHOOK_SECRET'),
         stateDir: stateDirOption(parsed, env),
@@ -301,8 +314,7 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     return {
       kind: 'doctor',
       options: {
-        apiUrl: stringOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
-        apiKey: requiredString(parsed, env, 'api-key', 'TYXTER_API_KEY'),
+        ...credentialOptions(parsed, env),
         forwardTo: requiredString(parsed, env, 'forward-to', 'TYXTER_WEBHOOK_FORWARD_URL'),
         signingSecret: stringOption(parsed, env, 'secret', 'TYXTER_WEBHOOK_SECRET'),
         stateDir: stateDirOption(parsed, env),
@@ -330,7 +342,62 @@ export function parseCli(argv: readonly string[], env: NodeJS.ProcessEnv): CliCo
     };
   }
 
+  if (command === 'login') return loginOptions(parsed, env);
+
+  if (command === 'logout') return { kind: 'logout', environment: environmentOption(parsed) };
+
+  if (command === 'auth' && subcommand === 'status') {
+    const { apiKey, apiUrl } = credentialOptions(parsed, env);
+    return {
+      kind: 'auth-status',
+      options: {
+        apiUrl,
+        ...(apiKey
+          ? { apiKey, keySource: parsed.options['api-key'] ? '--api-key' : 'TYXTER_API_KEY' }
+          : {}),
+        json: booleanOption(parsed, 'json'),
+      },
+    };
+  }
+
+  if (command === 'auth' && subcommand === 'token') {
+    return { kind: 'auth-token', environment: environmentOption(parsed) };
+  }
+
   throw new Error(`Unknown command: ${parsed.positionals.join(' ')}`);
+}
+
+function loginOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CliCommand {
+  const json = booleanOption(parsed, 'json');
+  const { complete, code, background } = parsed.options;
+  for (const [flag, id] of Object.entries({ complete, background })) {
+    if (id !== undefined && !isLoginId(String(id))) {
+      throw new Error(`--${flag} must be the id that tyxter login --json printed.`);
+    }
+  }
+  if (complete === undefined) {
+    if (code !== undefined) throw new Error('--code needs --complete <id>.');
+    const options: LoginOptions = {
+      environment: environmentOption(parsed),
+      apiUrl: originOption(parsed, env, 'api-url', 'TYXTER_API_URL') ?? DEFAULT_API_URL,
+      appUrl: originOption(parsed, env, 'app-url', 'TYXTER_APP_URL') ?? DEFAULT_APP_URL,
+      noBrowser: booleanOption(parsed, 'no-browser'),
+      json,
+    };
+    return background === undefined
+      ? { kind: 'login', options }
+      : { kind: 'login-background', options, id: String(background) };
+  }
+  // The login it finishes already has these.
+  for (const flag of ['sandbox', 'no-browser', 'api-url', 'app-url', 'background']) {
+    if (parsed.options[flag] !== undefined) {
+      throw new Error(`--${flag} cannot be used with --complete.`);
+    }
+  }
+  return {
+    kind: 'login-complete',
+    options: { id: String(complete), code: code === undefined ? undefined : String(code), json },
+  };
 }
 
 export function helpText(): string {
@@ -339,6 +406,11 @@ export function helpText(): string {
     '',
     'Usage:',
     '  tyxter --version',
+    '  tyxter login [--sandbox] [--no-browser] [--json]',
+    '  tyxter login --complete <id> [--code <code>]',
+    '  tyxter logout [--sandbox]',
+    '  tyxter auth status [--json]',
+    '  tyxter auth token [--sandbox]',
     '  tyxter listen --api-key <tx_sandbox_...> --forward-to <url>',
     '  tyxter listen prod --api-key <tx_live_...> --forward-to <url> [--ttl-seconds 300]',
     '  tyxter listen --from-now --api-key <tx_sandbox_...> --forward-to <url>',
@@ -354,10 +426,17 @@ export function helpText(): string {
     '  tyxter status',
     '  tyxter status --print-secret',
     '',
+    'Every command that takes --api-key also works without one after tyxter login:',
+    'listen prod uses the production sign-in and the other commands the one of login --sandbox.',
+    'A key is used before a sign-in.',
+    '',
     'Sandbox keys stop simulating messages on January 19, 2027: simulate inbound and tour',
     'are then refused, and listen reads production events. https://tyxter.com/docs/sandbox',
     '',
     'Options:',
+    '  --sandbox           Sign in to sandbox instead of production',
+    '  --no-browser        Approve in any browser and paste the code it shows',
+    '  --app-url <url>     Dashboard address for --no-browser',
     '  --state-dir <path>  Shared local signing state (also used by tour)',
     '  --json              JSON output (JSON Lines for streaming commands)',
     '  --help, -h          Show help',
@@ -366,6 +445,9 @@ export function helpText(): string {
     'Environment:',
     `  TYXTER_API_URL=${DEFAULT_API_URL}`,
     '  TYXTER_API_KEY=tx_sandbox_...',
+    `  TYXTER_APP_URL=${DEFAULT_APP_URL}`,
+    '  TYXTER_PROFILE=<name>            Stored sign-in to use, for both environments',
+    '  TYXTER_CONFIG_DIR=<path>         Directory of the stored sign-ins',
     '  TYXTER_WEBHOOK_FORWARD_URL=http://host.docker.internal:4242/webhooks/tyxter',
     '  TYXTER_WEBHOOK_SECRET=whsec_listen_...',
     '  TYXTER_WEBHOOK_EVENTS=message.received,message.delivered',
@@ -377,7 +459,9 @@ export function helpText(): string {
   ].join('\n');
 }
 
-const BOOLEAN_FLAGS = new Set(['help', 'h', 'version', 'once', 'from-now', 'json', 'print-secret']);
+const BOOLEAN_FLAGS = new Set([
+  'help', 'h', 'version', 'once', 'from-now', 'json', 'print-secret', 'sandbox', 'no-browser',
+]);
 const COMMON_FLAGS = ['api-url', 'api-key', 'json'];
 const STATE_FLAGS = ['secret', 'state-dir'];
 const FILTER_FLAGS = ['event-type', 'events'];
@@ -402,6 +486,13 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ],
   doctor: [...COMMON_FLAGS, ...STATE_FLAGS, 'forward-to'],
   status: [...STATE_FLAGS, 'json', 'print-secret'],
+  // `background` is what login passes to the process it leaves behind.
+  login: [
+    'sandbox', 'no-browser', 'json', 'api-url', 'app-url', 'complete', 'code', 'background',
+  ],
+  logout: ['sandbox'],
+  'auth status': COMMON_FLAGS,
+  'auth token': ['sandbox'],
 };
 const KNOWN_FLAGS = new Set([...BOOLEAN_FLAGS, ...Object.values(COMMAND_FLAGS).flat()]);
 const BOOLEAN_VALUES = ['1', '0', 'true', 'false', 'yes', 'no', 'on', 'off'];
@@ -455,7 +546,7 @@ function validateCommand(parsed: ParsedArgs): void {
     }
     key = 'listen prod';
     count = 2;
-  } else if (['simulate', 'events', 'logs'].includes(command)) {
+  } else if (['simulate', 'events', 'logs', 'auth'].includes(command)) {
     key = `${command} ${subcommand ?? ''}`;
     count = command === 'events' ? 3 : 2;
   }
@@ -467,6 +558,33 @@ function validateCommand(parsed: ParsedArgs): void {
       throw new Error(`--${flag} is not supported by ${key}`);
     }
   }
+}
+
+/** The key, or nothing: the command then looks for a stored sign-in. */
+function credentialOptions(parsed: ParsedArgs, env: NodeJS.ProcessEnv): CredentialOptions {
+  const apiUrl = stringOption(parsed, env, 'api-url', 'TYXTER_API_URL');
+  const apiKey = stringOption(parsed, env, 'api-key', 'TYXTER_API_KEY');
+  return apiKey ? { apiKey, apiUrl: apiUrl ?? DEFAULT_API_URL } : { apiUrl };
+}
+
+function environmentOption(parsed: ParsedArgs): EnvironmentKind {
+  return booleanOption(parsed, 'sandbox') ? 'sandbox' : 'production';
+}
+
+/** The sign-in endpoints live at the origin, so a path would be dropped without a word. */
+function originOption(
+  parsed: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  flag: string,
+  envKey: string,
+): string | undefined {
+  const value = stringOption(parsed, env, flag, envKey);
+  if (!value) return undefined;
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (!url || !/^https?:$/.test(url.protocol) || `${url.pathname}${url.search}${url.hash}` !== '/') {
+    throw new Error(`--${flag} must be an http or https address without a path.`);
+  }
+  return url.origin;
 }
 
 function requiredString(

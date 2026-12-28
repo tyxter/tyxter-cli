@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { printable } from './http.js';
+
 export const ListenWebhookEventSchema = z
   .object({
     id: z.string(),
@@ -19,7 +21,16 @@ export function eventEnvironment(event: { readonly payload?: unknown }): string 
   return envelope.success ? envelope.data.environment : null;
 }
 
-export const ApiErrorBodySchema = z.object({ error: z.object({ code: z.string() }) });
+const ApiErrorBodySchema = z.object({ error: z.object({ code: z.string() }) });
+
+/** The `error.code` of an API error body, when it has one. */
+export function apiErrorCode(body: string): string | undefined {
+  try {
+    return ApiErrorBodySchema.parse(JSON.parse(body)).error.code;
+  } catch {
+    return undefined;
+  }
+}
 
 export const WebhookDeliveryAttemptSchema = z
   .object({
@@ -118,3 +129,68 @@ export const MessageResponseSchema = z
   .passthrough();
 
 export type MessageResponse = z.infer<typeof MessageResponseSchema>;
+
+const EnvironmentKindSchema = z.enum(['production', 'sandbox']);
+
+export type EnvironmentKind = z.infer<typeof EnvironmentKindSchema>;
+
+const PrintableSchema = z.string().transform(printable);
+const NamedSchema = z.object({ id: PrintableSchema, name: PrintableSchema });
+
+/** What `GET /v1/account` says about the credential that asked. */
+export const AccountSchema = z.object({
+  organization: NamedSchema,
+  project: NamedSchema,
+  environment: z.object({ id: z.string(), kind: EnvironmentKindSchema }),
+  api_key: z.object({ name: PrintableSchema, expires_at: PrintableSchema.nullable() }),
+});
+
+export type Account = z.infer<typeof AccountSchema>;
+
+/** The fields of a stored sign-in that this CLI writes beside the SDK's own. */
+export const SignInOwnerSchema = AccountSchema.omit({ api_key: true });
+
+export type SignInOwner = z.infer<typeof SignInOwnerSchema>;
+
+export const OAuthTokensSchema = z.object({
+  access_token: z.string().min(1),
+  refresh_token: z.string().min(1),
+  expires_in: z.number().positive(),
+});
+
+export type OAuthTokens = z.infer<typeof OAuthTokensSchema>;
+
+export const OAuthErrorSchema = z.object({
+  error: PrintableSchema,
+  error_description: PrintableSchema.optional(),
+});
+
+const LoginFileBaseSchema = z.object({
+  environment: EnvironmentKindSchema,
+  expires_at: z.iso.datetime(),
+});
+
+/** What the commands of one login that prints JSON share. */
+export const LoginFileSchema = z.discriminatedUnion('status', [
+  /** A background process waits for the browser. It keeps the verifier to itself. */
+  LoginFileBaseSchema.extend({
+    status: z.literal('waiting_for_approval'),
+    approval_url: z.url(),
+    pid: z.number().int().positive(),
+  }),
+  /** Nothing waits: `--code` brings the answer. */
+  LoginFileBaseSchema.extend({
+    status: z.literal('waiting_for_code'),
+    api_url: z.url(),
+    redirect_uri: z.url(),
+    verifier: z.string(),
+  }),
+  LoginFileBaseSchema.extend({
+    status: z.literal('signed_in'),
+    owner: SignInOwnerSchema,
+    warning: z.string().optional(),
+  }),
+  LoginFileBaseSchema.extend({ status: z.literal('failed'), message: z.string() }),
+]);
+
+export type LoginFile = z.infer<typeof LoginFileSchema>;

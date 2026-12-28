@@ -1,6 +1,6 @@
 import { endpointUrl, type FetchLike, HttpStatusError, readFailure } from './http.js';
 import {
-  ApiErrorBodySchema,
+  apiErrorCode,
   InboundSandboxMessageRequestSchema,
   MessageResponseSchema,
   type InboundSandboxMessageRequest,
@@ -61,17 +61,9 @@ async function readSimulationFailure(response: Response): Promise<never> {
   try {
     return await readFailure(response, 'sandbox inbound simulation');
   } catch (error) {
-    if (!(error instanceof HttpStatusError) || errorCode(error.body) !== 'dry_run_unsupported') {
+    if (!(error instanceof HttpStatusError) || apiErrorCode(error.body) !== 'dry_run_unsupported') {
       throw error;
     }
     throw new HttpStatusError(SIMULATION_ENDED_MESSAGE, error.status, error.body, error.action);
-  }
-}
-
-function errorCode(body: string): string | undefined {
-  try {
-    return ApiErrorBodySchema.parse(JSON.parse(body)).error.code;
-  } catch {
-    return undefined;
   }
 }
